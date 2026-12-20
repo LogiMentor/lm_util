@@ -9,9 +9,10 @@
 --  Negative synthesis case, not part of the library: the ports of
 --  lm_util_lfsr with a separate output register (2 * g_data_w registers, as
 --  lm_util_lfsr v0.1.0) and a combinational process whose sensitivity list
---  leaves out seed_i and load_i on purpose, so that both Vivado and Quartus
---  report a warning naming this file. The registers and no_warnings checks
---  of tools/synth/run_vendor_synth.py must fail on it.
+--  leaves out seed_i and load_i on purpose, so that Vivado, Quartus and
+--  Synplify report a warning naming this file, and a latch on purpose, that
+--  Diamond LSE reports (naming the instance). The registers and no_warnings
+--  checks of tools/synth/run_vendor_synth.py must fail on it.
 -------------------------------------------------------------------------------
 
 library ieee;
@@ -35,6 +36,7 @@ architecture a_rtl of lm_synth_neg_lfsr is
   signal s_state   : std_logic_vector(g_data_w - 1 downto 0);
   signal s_next    : std_logic_vector(g_data_w - 1 downto 0);
   signal s_rng_reg : std_logic_vector(g_data_w - 1 downto 0);
+  signal s_latch   : std_logic;
 begin
   -- incomplete sensitivity list on purpose (seed_i and load_i missing)
   proc_next : process (s_state)
@@ -42,9 +44,17 @@ begin
     if load_i = '1' then
       s_next <= seed_i;
     else
-      s_next <= s_state(g_data_w - 2 downto 0) & (s_state(g_data_w - 1) xor s_state(g_data_w - 2));
+      s_next <= s_state(g_data_w - 2 downto 0) & (s_state(g_data_w - 1) xor s_state(g_data_w - 2) xor s_latch);
     end if;
   end process proc_next;
+
+  -- latch on purpose (no else branch)
+  proc_latch : process (load_i, seed_i)
+  begin
+    if load_i = '1' then
+      s_latch <= seed_i(0);
+    end if;
+  end process proc_latch;
 
   proc_reg : process (clk_i)
   begin

@@ -1,14 +1,32 @@
 # SPDX-License-Identifier: Apache-2.0
+#
+# Copy to tools/synth/local.toml (ignored by Git) and adapt the executables,
+# the environment of each tool and the enabled targets. The reference
+# targets of the campaign are vivado-artix7, quartus-cyclonev,
+# diamond-ecp5-synplify, diamond-ecp5-lse and libero-polarfire.
+#
+# Environment, per target (see tools/synth/README.md):
+#   env_script = "<script>"      sourced before the tool runs (POSIX only)
+#   env_unset  = ["VAR", ...]    removed from the environment
+#   env        = { VAR = "..." } set or replaced (~ and $VAR expanded)
+#   exclusive  = true            one case at a time on this host
+#                                (always on for Diamond)
 
 [run]
+# Inside the repository the output directory must be ignored by Git (the
+# results record the host name and local paths).
 output_dir = "vendor_synth_out"
+# Host-wide directory of the lock that serializes single-seat tools
+# (Diamond); default /tmp on POSIX.
+# lock_dir = "/tmp"
 
-# Reference Vivado target for the CDC structural checks (Vivado 2023.1).
+# Reference Vivado target (Vivado 2024.1).
 [[targets]]
 name = "vivado-artix7"
 tool = "vivado"
 enabled = false
 executable = "vivado"
+# env_script = "/path/to/Vivado/2024.1/settings64.sh"
 part = "xc7a35tcsg324-1"
 family = "artix7"
 
@@ -20,16 +38,17 @@ executable = "vivado"
 part = "xcku035-fbva676-2"
 family = "ultrascale"
 
+# Reference Quartus target (Quartus Prime Lite 25.1std): synchronizer
+# identification and the metastability report work on Cyclone V.
 [[targets]]
-name = "quartus-cyclone10"
+name = "quartus-cyclonev"
 tool = "quartus"
 enabled = false
 executable = "quartus_sh"
-family = "Cyclone 10 LP"
-device = "10CL025YU256C8G"
+# env_unset = ["LD_PRELOAD"]
+family = "Cyclone V"
+device = "5CSEMA5F31C6"
 
-# Reference Quartus target for the CDC structural checks (Quartus Prime Lite
-# 23.1std): synchronizer identification and the MTBF report work on MAX 10.
 [[targets]]
 name = "quartus-max10"
 tool = "quartus"
@@ -38,12 +57,39 @@ executable = "quartus_sh"
 family = "MAX 10"
 device = "10M08SAE144C8G"
 
+# Reference Diamond targets (Lattice Diamond 3.14, ECP5), one per synthesis
+# engine. diamondc runs the generated Tcl script; Diamond needs its own
+# environment (bin directory, FOUNDRY, license), usually set by the
+# diamond_env script of the installation.
 [[targets]]
-name = "diamond-ecp5"
+name = "diamond-ecp5-synplify"
 tool = "diamond"
 enabled = false
-executable = "pnmainc"
-arguments = []
-device = "LFE5U-25F-6CABGA381C"
-implementation = "synth"
+executable = "diamondc"
+# env_script = "/path/to/diamond_setup.sh"
+device = "LFE5U-25F-6BG381C"
 synthesis = "synplify"
+
+[[targets]]
+name = "diamond-ecp5-lse"
+tool = "diamond"
+enabled = false
+executable = "diamondc"
+# env_script = "/path/to/diamond_setup.sh"
+device = "LFE5U-25F-6BG381C"
+synthesis = "lse"
+
+# Reference Libero target (Libero SoC 2026.1, PolarFire).
+[[targets]]
+name = "libero-polarfire"
+tool = "libero"
+enabled = false
+executable = "libero"
+# env_unset = ["LD_PRELOAD", "LD_LIBRARY_PATH"]
+# env = { LM_LICENSE_FILE = "<port>@<license-server>" }
+family = "PolarFire"
+die = "MPF100T"
+package = "FCG484"
+speed = "-1"
+die_voltage = "1.0"
+part_range = "EXT"
