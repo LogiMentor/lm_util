@@ -86,6 +86,17 @@ class SelectionTest(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(lt.ToolSetupError, "not accepted"):
                 lt.setup_questa("lattice", {"questa": {"lattice": {"path": str(bin_dir), "env": {name: "/elsewhere"}}}})
 
+    def test_protected_names_in_any_letter_case(self) -> None:
+        """Windows treats environment names case-insensitively: Path is PATH."""
+        bin_dir = self.tmp / "q"
+        fake_tool(bin_dir, "vsim", LATTICE)
+        for name in ("Path", "path", "vunit_modelsim_path", "Vunit_Simulator", "vunit_ghdl_path", "ld_library_path", "Ld_Preload", "lm_local_tools"):
+            with self.subTest(name=name), self.assertRaisesRegex(lt.ToolSetupError, "not accepted"):
+                lt.setup_questa("lattice", {"questa": {"lattice": {"path": str(bin_dir), "env": {name: "/elsewhere"}}}})
+        for name in ("PATHEXT_EXTRA", "LM_LICENSE_FILE", "salt_license_server", "MY_VUNIT"):
+            with self.subTest(name=name):
+                self.assertFalse(lt.protected_env(name))
+
     def test_vendor_banners_accepted(self) -> None:
         self.assertEqual(self.questa("lattice", LATTICE), LATTICE)
         self.assertEqual(os.environ["VUNIT_SIMULATOR"], "modelsim")

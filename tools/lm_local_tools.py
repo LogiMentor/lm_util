@@ -106,7 +106,17 @@ def prepend(var: str, entries: list[Path]) -> None:
 
 # Variables that decide which simulator runs or which libraries it loads:
 # the runners set them from the explicit paths, an env table may not.
+# Names are compared case-insensitively (casefold): Windows does not
+# distinguish Path from PATH.
 PROTECTED_ENV = {"PATH", LIBRARY_PATH_VAR, "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "LD_PRELOAD", CONFIG_ENV}
+PROTECTED_ENV_FOLDED = {name.casefold() for name in PROTECTED_ENV}
+PROTECTED_ENV_PREFIX = "VUNIT_".casefold()
+
+
+def protected_env(name: str) -> bool:
+    """True for a variable that decides which simulator runs or which libraries it loads, in any letter case."""
+    folded = name.casefold()
+    return folded in PROTECTED_ENV_FOLDED or folded.startswith(PROTECTED_ENV_PREFIX)
 
 
 def apply_env(table: dict[str, Any], where: str) -> None:
@@ -114,7 +124,7 @@ def apply_env(table: dict[str, Any], where: str) -> None:
     if not isinstance(table, dict):
         raise ToolSetupError(f"{where}.env must be a table")
     for name, value in table.items():
-        if name in PROTECTED_ENV or name.startswith("VUNIT_"):
+        if not isinstance(name, str) or protected_env(name):
             raise ToolSetupError(
                 f"{where}.env.{name} is not accepted: it could change which simulator or which libraries run "
                 "(use prefix, path and lib_dirs)"
