@@ -151,9 +151,9 @@ MAX 10 results of earlier versions were obtained with Quartus Prime Lite
 
 | Status | Meaning |
 | --- | --- |
-| `passed` | Tool returned success, every structural check passed and every report hint matched. With `expect_failed_checks`: exactly the declared checks failed, each with a detail that matches its regex as a whole. A `test_corrupt` case: the original reports passed the normal evaluation, exactly the declared checks report the expected `LM_ERROR` and every other check is judged as in a normal run. An `expect_tool_errors` case: the tool exited with a non-zero status (not a signal) and its logs carry exactly the declared error lines. |
+| `passed` | Tool returned success, every structural check passed and every report hint matched. With `expect_failed_checks`: exactly the declared checks failed, each with a detail that matches its regex as a whole. A `test_corrupt` case: the original reports passed the normal evaluation, exactly the declared checks report the expected `LM_ERROR` and every other check is judged as in a normal run. An `expect_tool_errors` case: the tool exited with the declared ordinary failure status (`expect_tool_status`) and its logs carry exactly the declared error lines. |
 | `review` | Structural checks passed (or the case has none) but a report hint regex was not found. Inspect reports manually. |
-| `failed` | Tool returned a non-zero exit code or was terminated by a signal (always a failure, whatever the case expects), a structural check failed that the case does not declare, a declared failure has another detail, a report could not be evaluated (`LM_ERROR`), the check report is missing, incomplete or lists a check twice, or a negative case did not fail as declared. |
+| `failed` | Tool returned a non-zero exit code or was terminated by a signal (always a failure, whatever the case expects; a status of 128 + N from a shell launcher counts as signal N on POSIX), a structural check failed that the case does not declare, a declared failure has another detail, a report could not be evaluated (`LM_ERROR`), the check report is missing, incomplete or lists a check twice, or a negative case did not fail as declared. |
 | `error` | Script generation failed (for example a missing extra file), or a case with checks has none for the tool of the target (restrict it with `tools`). |
 | `skipped` | Tool executable was not found: an absolute path that does not exist, or a name not found in the `PATH` of the target environment (a target environment without `PATH` needs an absolute executable; the `PATH` of the runner is never searched). |
 | `planned` | Generated in `--dry-run` mode. |
@@ -346,9 +346,26 @@ declared), so an unrelated failure or a missing check fails the case.
 A case that must fail in the vendor tool itself (for example
 `neg_cdc_fixture_libero_pin_colon`, an SDC error that stops the Libero
 flow) lists in `expect_tool_errors` the regular expressions of the
-complete set of error lines of its logs: each must match a line, and
-every error line must match one of them, so an unrelated fatal error
-fails the case. A vendor tool terminated by a signal fails every case.
+complete set of error lines of its logs, and in `expect_tool_status` the
+ordinary failure exit status of the tool (1 for Libero). Each regex must
+match a line, and every error line must match one of them, so an
+unrelated fatal error fails the case. Error lines are the lines that
+start with an error, fatal error or critical warning in any case
+(`Error:`, `ERROR -`, `error:`, `FATAL:`, `Fatal Error`, `LM_ERROR`) and
+the lines that report a crash anywhere (segmentation fault, core dump,
+abnormal program termination, `Killed` from a shell), compared with
+single spaces.
+
+A vendor tool terminated by a signal fails every case. Some vendor tools
+start through shell launchers that do not `exec` the real program: a
+signal of the program then reaches the runner as exit status 128 + N
+(137 for `SIGKILL`, 139 for `SIGSEGV`), which the runner treats as
+signal N on POSIX. The termination of each command is classified as soon
+as it exits, before any retry: a command terminated by a signal is never
+retried. A transient failure (a file that could not be read, for
+example) is retried once; the logs of the failed attempt are kept as
+`stdout.attempt1.txt` and `stderr.attempt1.txt`, and its message is
+recorded in `retries`.
 
 The runner logic itself (evaluation of expected failures, report parsers,
 netlist traversal, environment, output directories, lock and termination)

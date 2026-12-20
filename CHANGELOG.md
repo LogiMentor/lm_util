@@ -48,8 +48,10 @@
     must pass the normal evaluation first, exactly these checks must report
     the expected error and every other check is judged as in a normal run.
     A case that expects a tool failure lists the complete set of error
-    lines (`expect_tool_errors`); a tool terminated by a signal fails every
-    case;
+    lines (`expect_tool_errors`, fatal and crash messages included) and
+    the ordinary failure status (`expect_tool_status`); a tool terminated
+    by a signal fails every case, also when a shell launcher reports it
+    as 128 + N, and is never retried;
   - the Diamond netlist is traversed from the case top, and a synchronizer
     stage in the I/O logic fails its chain check also when its primitive is
     a slice flip-flop type (`FD1P3DX` in `<port>_MGIOL`); `preference_checks`
