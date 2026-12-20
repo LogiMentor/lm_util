@@ -39,21 +39,30 @@
     versions read from its logs;
   - warnings that a tool emits for the attributes of another tool can be
     allowed per tool (`[allowed_warnings]` in `cases.toml`);
-  - a check expected to fail (`expect_failed_checks`) must fail with the
-    evidence of the intended condition (a regex on its detail), and any
-    other failing check fails the case unless it is listed as a permitted
-    collateral failure (`allow_failed_checks`); a report corrupted by a
-    negative case must be complete beforehand, and the case passes only
-    with the expected error and no other;
+  - a case declares the complete set of checks expected to fail
+    (`expect_failed_checks`), each with a regex that its whole detail must
+    match (exact counts, rows and statuses); any other failing check, or a
+    declared one with another detail, fails the case, and the description
+    gives the cause of every expected failure. A negative report case
+    declares the checks its corruption invalidates: the original reports
+    must pass the normal evaluation first, exactly these checks must report
+    the expected error and every other check is judged as in a normal run.
+    A case that expects a tool failure lists the complete set of error
+    lines (`expect_tool_errors`); a tool terminated by a signal fails every
+    case;
   - the Diamond netlist is traversed from the case top, and a synchronizer
     stage in the I/O logic fails its chain check also when its primitive is
     a slice flip-flop type (`FD1P3DX` in `<port>_MGIOL`); `preference_checks`
     check the score of single Diamond preferences;
   - each vendor command runs in its own process group: Ctrl-C, `SIGTERM`
-    or `SIGHUP` stop and reap it before the Diamond lock is released, and
-    the lock (host-wide, `/tmp` by default) is inherited by the vendor
-    processes; each campaign writes to a new, unique directory, which must
-    be ignored by Git when it is inside the repository;
+    or `SIGHUP` stop and reap it (further signals deferred, then ignored),
+    and the Diamond lock (host-wide, `/tmp` by default, a regular file of
+    the running user, no symbolic link) is inherited by the vendor
+    processes and never unlocked explicitly; exclusive (Diamond) targets
+    run on POSIX hosts only; each campaign writes to a new, unique
+    directory which, with both summaries, must be ignored by Git when it
+    is inside the repository; a target environment without `PATH` needs
+    absolute executables;
   - reference targets: Vivado 2024.1 (Artix-7), Quartus Prime Lite 25.1std
     (Cyclone V, previously MAX 10 with 23.1std), Diamond 3.14 (ECP5),
     Libero SoC 2026.1 (PolarFire);
@@ -65,9 +74,14 @@
   GHDL and the vendor Questa editions by explicit absolute path in
   `tools/local_tools.toml` (required; nothing is taken from the `PATH`) and
   share one GHDL setup (library directories, version and backend checks,
-  also with a `--ghdl` executable override). Questa runs only when
-  `vsim -version` succeeds and its first line is the exact banner of
-  Questa Lattice OEM Edition or QuestaSim Pro Microchip Edition; any other
+  also with a `--ghdl` executable override, which checks the exact version
+  token and the code-generator line). The `env` tables of the
+  configuration may not set `PATH`, the library search path or `VUNIT_*`
+  variables, the validated paths are set after them, and `run.py` checks
+  that VUnit resolved the validated executable. Questa runs only when
+  `vsim -version` succeeds, its first line is the exact banner of Questa
+  Lattice OEM Edition or QuestaSim Pro Microchip Edition, and no other
+  Questa or ModelSim product banner appears on stdout or stderr; any other
   simulator selection is rejected.
 - Unit tests of the runner logic (`tools/tests/`, no vendor tool needed).
 
