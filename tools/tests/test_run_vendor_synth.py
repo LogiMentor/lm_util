@@ -18,6 +18,7 @@ import textwrap
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "synth"))
 
@@ -32,6 +33,7 @@ def target(tool: str, **options: object) -> rv.Target:
 
 
 DIAMOND_SYNPLIFY = target("diamond", synthesis="synplify")
+LIBERO = target("libero")
 DIAMOND_LSE = target("diamond", synthesis="lse")
 QUARTUS = target("quartus")
 VIVADO = target("vivado")
@@ -69,7 +71,7 @@ class ReviewFalsePassTest(unittest.TestCase):
             "diamond",
             {
                 "chain:din_meta:count": "FAIL expected=2 found=3",
-                "chain:din_meta:cell_type": "FAIL not_slice_ff=ccd_din_i_MGIOL/inst_dut_s_din_metaio[0](IFS1P3DX,io_logic)",
+                "chain:din_meta:cell_type": "FAIL " + REAL["ccd_resync_2ff"],
                 "no_shift_register": "FAIL used=SLICEs as RAM=1",
             },
         )
@@ -84,17 +86,20 @@ class ReviewFalsePassTest(unittest.TestCase):
             "neg_cdc_fixture_clock_groups",
             "quartus",
             {
-                "constraints:listed": "FAIL expected=4 listed=0",
+                "constraints:listed": "FAIL expected=4 listed=0 rows=",
                 "constraints:valid": "FAIL invalid=",
-                "constraints:not_overridden": "FAIL overridden=0",
-                "constraints:max_skew_reported": "FAIL rows=0",
+                "constraints:not_overridden": "FAIL overridden=0 rows=",
+                "constraints:max_skew_reported": "FAIL report=empty rows=0",
             },
         )
         status, message = judge("neg_cdc_fixture_clock_groups", QUARTUS, lines)
         self.assertEqual(status, "failed")
         self.assertIn("unexpected failing checks", message)
-        # also without the collateral failures: overridden=0 is no evidence
-        lines = check_lines("neg_cdc_fixture_clock_groups", "quartus", {"constraints:not_overridden": "FAIL overridden=0"})
+        lines = check_lines(
+            "neg_cdc_fixture_clock_groups",
+            "quartus",
+            {"constraints:not_overridden": "FAIL overridden=0 rows=", "constraints:max_skew_reported": "FAIL report=empty rows=0"},
+        )
         status, message = judge("neg_cdc_fixture_clock_groups", QUARTUS, lines)
         self.assertEqual(status, "failed")
         self.assertIn("lack the evidence", message)
@@ -132,48 +137,131 @@ class ReviewFalsePassTest(unittest.TestCase):
         self.assertIn("unexpected failing checks: timing:timed:rst_recovery", message)
 
 
+# Failing details as the reference campaign reported them
+REAL = {
+    "ccd_resync_2ff": "not_slice_ff=ccd_din_o_MGIOL/inst_dut_s_din_metaio[1](FD1P3DX,io_logic),"
+    "ccd_din_i_MGIOL/inst_dut_s_din_metaio[0](IFS1P3DX,io_logic)",
+    "ccd_resync_4ff": "not_slice_ff=ccd_din_o_MGIOL/inst_dut_s_din_metaio[3](FD1P3DX,io_logic),"
+    "ccd_din_i_MGIOL/inst_dut_s_din_metaio[0](IFS1P3DX,io_logic)",
+}
+QUARTUS_CG_ROWS = " | ".join(
+    f"Fully overridden: {command} [get_registers {{*_lmcdc_src*}}] -> [get_registers {{*_lmcdc_{to}*}}]"
+    for to in ("s1", "dst")
+    for command in ("set_max_delay", "set_min_delay")
+)
+REAL_OUTCOMES = [
+    ("ccd_resync_2ff", DIAMOND_SYNPLIFY, {"chain:din_meta:cell_type": REAL["ccd_resync_2ff"]}),
+    ("ccd_resync_4ff", DIAMOND_SYNPLIFY, {"chain:din_meta:cell_type": REAL["ccd_resync_4ff"]}),
+    ("neg_cdc_fixture_clock_groups", QUARTUS, {
+        "constraints:not_overridden": f"overridden=4 rows={QUARTUS_CG_ROWS}",
+        "constraints:max_skew_reported": "report=empty rows=0",
+    }),
+    ("neg_cdc_fixture_lpf_overlap", DIAMOND_LSE, {"constraint:lm_synth_cdc_fixture:1:scored": "items_scored=0,1"}),
+    ("diamond_rst_related_block_cell", DIAMOND_LSE, {"timing:timed:rst_stages": "timed_paths=0", "timing:timed:pad_rst_stages": "timed_paths=0"}),
+    ("diamond_rst_related", DIAMOND_LSE, {"timing:untimed:clk_a_to_rst": "timed_paths=1 first=inst_dut/s_a_q_28->inst_dut/s_r_lmcdc_rst_i1"}),
+    ("neg_chain_no_attr", DIAMOND_SYNPLIFY, {
+        "chain:din_meta:count": "expected=8 found=7",
+        "chain:din_meta:cell_type": "not_slice_ff=ccd_din_i_MGIOL/inst_dut_s_din_metaio[0](IFS1P3DX,io_logic)",
+    }),
+    ("neg_chain_renamed", QUARTUS, {
+        "chain:din_meta:count": "expected=2 found=0",
+        "chain:din_meta:synchronizer": "identified=0 not_user_specified=",
+        "constraint:lm_util_ccd_resync:1:objects": "empty=get_registers {*s_din_meta[0]}",
+        "constraints:listed": "expected=1 listed=0 rows=",
+        "constraints:valid": "invalid=",
+        "constraints:not_overridden": "overridden=0 rows=",
+        "constraints:not_ignored": "ignored=set_false_path -to [get_registers {*s_din_meta[0]}]",
+    }),
+    ("neg_lfsr_registers_warning", QUARTUS, {
+        "registers": "expected=8 found=16",
+        "no_warnings": "warnings=4 allowed=0 ids=10492,10492,10492,10631 first=Warning (10492): VHDL Process Statement warning",
+    }),
+]
+
+
 class EvaluationTest(unittest.TestCase):
     def test_real_outcomes_pass(self) -> None:
-        """Details as the reference campaign reported them pass with the expectations."""
-        cases = [
-            ("ccd_resync_2ff", DIAMOND_SYNPLIFY, {
-                "chain:din_meta:cell_type": "FAIL not_slice_ff=ccd_din_o_MGIOL/inst_dut_s_din_metaio[1](FD1P3DX,io_logic),"
-                "ccd_din_i_MGIOL/inst_dut_s_din_metaio[0](IFS1P3DX,io_logic)",
-            }),
-            ("neg_cdc_fixture_clock_groups", QUARTUS, {
-                "constraints:not_overridden": "FAIL overridden=4 first=Fully overridden: set_max_delay [get_registers {*_lmcdc_s1*}]",
-                "constraints:max_skew_reported": "FAIL rows=0",
-            }),
-            ("neg_cdc_fixture_clock_groups", VIVADO, {
-                "constraints:not_ignored": "FAIL ignored=4 [get_cells] * Totally overridden path by clock groups",
-                "constraints:not_overridden": "FAIL timing_24=2",
-            }),
-            ("neg_cdc_fixture_lpf_overlap", DIAMOND_LSE, {"constraint:lm_synth_cdc_fixture:1:scored": "FAIL items_scored=0,1"}),
-            ("diamond_rst_related_block_cell", DIAMOND_LSE, {
-                "timing:timed:rst_stages": "FAIL timed_paths=0",
-                "timing:timed:pad_rst_stages": "FAIL timed_paths=0",
-            }),
-            ("diamond_rst_related", DIAMOND_LSE, {
-                "timing:untimed:clk_a_to_rst": "FAIL timed_paths=1 first=inst_dut/s_a_q_28->inst_dut/s_r_lmcdc_rst_i1",
-            }),
-        ]
-        for name, tgt, overrides in cases:
+        for name, tgt, details in REAL_OUTCOMES:
             with self.subTest(case=name, tool=rv.target_flavor(tgt)):
+                overrides = {check: f"FAIL {detail}" for check, detail in details.items()}
                 status, message = judge(name, tgt, check_lines(name, tgt.tool, overrides))
                 self.assertEqual(status, "passed", message)
+
+    def test_unrelated_failure_substituted_for_each_expected_one(self) -> None:
+        """Every declared failure, given an unrelated detail, fails the case (no name-only allowance)."""
+        for name, tgt, details in REAL_OUTCOMES:
+            for check in details:
+                with self.subTest(case=name, tool=rv.target_flavor(tgt), check=check):
+                    overrides = {other: f"FAIL {detail}" for other, detail in details.items()}
+                    overrides[check] = "FAIL expected=8 found=9 unrelated"
+                    status, message = judge(name, tgt, check_lines(name, tgt.tool, overrides))
+                    self.assertEqual(status, "failed")
+                    self.assertIn(check, message)
+                    self.assertIn("lack the evidence", message)
+
+    def test_every_declared_expectation_is_exact(self) -> None:
+        """For every case and tool of cases.toml: an unrelated detail and an extra failure both fail the case."""
+        for case in CASES.values():
+            table = case.options.get("expect_failed_checks", {})
+            for key in table:
+                tgt = {
+                    "vivado": VIVADO, "quartus": QUARTUS, "libero": LIBERO,
+                    "diamond": DIAMOND_SYNPLIFY, "diamond_synplify": DIAMOND_SYNPLIFY, "diamond_lse": DIAMOND_LSE,
+                }[key]
+                expected = case.expected_failures(rv.target_keys(tgt))
+                for check in expected:
+                    with self.subTest(case=case.name, tool=key, check=check):
+                        overrides = {name: "FAIL LM_UNRELATED" for name in expected}
+                        status, message = judge(case.name, tgt, check_lines(case.name, tgt.tool, overrides))
+                        self.assertEqual(status, "failed")
+                        self.assertIn(check, message)
+                names = rv.expected_check_names(case, tgt.tool)
+                undeclared = [name for name in names if name not in expected]
+                if undeclared:
+                    with self.subTest(case=case.name, tool=key, extra=undeclared[0]):
+                        overrides = {name: "FAIL x" for name in expected}
+                        overrides[undeclared[0]] = "FAIL expected=1 found=0"
+                        status, message = judge(case.name, tgt, check_lines(case.name, tgt.tool, overrides))
+                        self.assertEqual(status, "failed")
+                        self.assertIn(undeclared[0], message)
+
+    def test_partial_evidence_rejected(self) -> None:
+        """A detail that contains the evidence but more besides does not match (whole-detail match)."""
+        extra = REAL["ccd_resync_4ff"] + ",ccd_din_o_MGIOL/inst_dut_s_din_metaio[2](FD1P3DX,io_logic)"
+        status, message = judge("ccd_resync_4ff", DIAMOND_SYNPLIFY, check_lines("ccd_resync_4ff", "diamond", {"chain:din_meta:cell_type": f"FAIL {extra}"}))
+        self.assertEqual(status, "failed")
+        self.assertIn("lack the evidence", message)
+        partial = f"overridden=4 rows={QUARTUS_CG_ROWS}".replace("Fully overridden: set_min_delay", "Partially overridden: set_min_delay", 1)
+        lines = check_lines(
+            "neg_cdc_fixture_clock_groups", "quartus",
+            {"constraints:not_overridden": f"FAIL {partial}", "constraints:max_skew_reported": "FAIL report=empty rows=0"},
+        )
+        self.assertEqual(judge("neg_cdc_fixture_clock_groups", QUARTUS, lines)[0], "failed")
+        lines = check_lines(
+            "neg_lfsr_registers_warning", "quartus",
+            {"registers": "FAIL expected=8 found=0", "no_warnings": "FAIL warnings=1 allowed=0 ids=12345 first=lm_synth_neg_lfsr.vhd"},
+        )
+        status, message = judge("neg_lfsr_registers_warning", QUARTUS, lines)
+        self.assertEqual(status, "failed")
+        self.assertIn("registers", message)
+        self.assertIn("no_warnings", message)
 
     def test_expected_failure_must_fail(self) -> None:
         status, message = judge("neg_cdc_fixture_lpf_overlap", DIAMOND_LSE, check_lines("neg_cdc_fixture_lpf_overlap", "diamond", {}))
         self.assertEqual(status, "failed")
         self.assertIn("expected failing checks passed", message)
 
-    def test_lm_error_and_missing_checks_fail(self) -> None:
+    def test_lm_error_missing_and_duplicate_checks_fail(self) -> None:
         lines = check_lines("ccd_resync_2ff", "diamond", {"chain:din_meta:count": "FAIL LM_ERROR: ldbanno netlist is empty: x"})
         self.assertEqual(judge("ccd_resync_2ff", DIAMOND_SYNPLIFY, lines)[0], "failed")
         lines = check_lines("ccd_resync_2ff", "diamond", {})[1:]
         status, message = judge("ccd_resync_2ff", DIAMOND_SYNPLIFY, lines)
         self.assertEqual(status, "failed")
         self.assertIn("incomplete", message)
+        lines = check_lines("lfsr_8", "quartus", {})
+        status, message = judge("lfsr_8", QUARTUS, lines + lines[:1])
+        self.assertEqual(status, "failed")
+        self.assertIn("twice", message)
 
     def test_ignore_expected_reports_every_failure(self) -> None:
         lines = check_lines("neg_cdc_fixture_lpf_overlap", "diamond", {"constraint:lm_synth_cdc_fixture:1:scored": "FAIL items_scored=0,1"})
@@ -186,13 +274,19 @@ class EvaluationTest(unittest.TestCase):
             rv.validate_expectations("x", {"expect_failed_checks": {"modelsim": {"registers": "x"}}})
         with self.assertRaisesRegex(ValueError, "invalid regex"):
             rv.validate_expectations("x", {"expect_failed_checks": {"vivado": {"registers": "("}}})
-        with self.assertRaisesRegex(ValueError, "list of check names"):
-            rv.validate_expectations("x", {"allow_failed_checks": {"vivado": "registers"}})
+        with self.assertRaisesRegex(ValueError, "allow_failed_checks is not supported"):
+            rv.validate_expectations("x", {"allow_failed_checks": {"vivado": ["registers"]}})
+        with self.assertRaisesRegex(ValueError, "invalidates"):
+            rv.validate_expectations("x", {"test_corrupt": {"report": "a.rpt", "mode": "empty"}, "expect_error": "LM_ERROR: x"})
+        with self.assertRaisesRegex(ValueError, "expect_error"):
+            rv.validate_expectations("x", {"test_corrupt": {"report": "a.rpt", "mode": "empty", "invalidates": ["registers"]}})
+        with self.assertRaisesRegex(ValueError, "expect_tool_errors"):
+            rv.validate_expectations("x", {"expect_error": "Error: SDC0021"})
 
     def test_unknown_check_name_in_expectation(self) -> None:
         case = rv.SynthCase(
             name="t", entity="e", category="c", generics={}, ports=[], tags=[], description="",
-            options={"registers": 1, "allow_failed_checks": {"vivado": ["regsiters"]}},
+            options={"registers": 1, "expect_passed_checks": {"vivado": ["regsiters"]}},
         )
         status, message, _ = rv.judge_checks(case, ["vivado"], ["registers"], [("PASS", "registers", "expected=1 found=1")], False)
         self.assertEqual(status, "failed")
@@ -207,38 +301,195 @@ class EvaluationTest(unittest.TestCase):
                     with self.subTest(case=case.name, tool=tool):
                         self.assertTrue(rv.expected_check_names(case, tool))
 
+    def test_expected_failures_are_explained(self) -> None:
+        """Every case with expected failures says why in its description (written to case.json)."""
+        for case in CASES.values():
+            if case.options.get("expect_failed_checks"):
+                with self.subTest(case=case.name):
+                    self.assertGreater(len(case.description), 120, case.description)
 
-class ExpectedErrorTest(unittest.TestCase):
-    def result(self, *details: str, status: str = "failed", message: str = "") -> dict:
-        checks = [{"status": "FAIL", "name": f"c{i}", "detail": detail} for i, detail in enumerate(details)]
-        return {"status": status, "message": message or "; ".join(sorted(set(details))), "checks": checks}
 
-    def test_only_the_expected_error(self) -> None:
-        case = CASES["neg_report_trace_truncated"]
-        ok = self.result("LM_ERROR: TRACE report is truncated: trace.twr: no 'Timing summary (Setup):'")
-        self.assertEqual(rv.apply_expected_error(case, ok, False)["status"], "passed")
-        mixed = self.result(
-            "LM_ERROR: TRACE report is truncated: trace.twr: no 'Timing summary (Setup):'",
-            "LM_ERROR: Diamond map report is truncated: x.mrp: no design summary",
+def corrupt_lines(case_name: str, tool: str, error: str, overrides: dict[str, str] | None = None) -> list[str]:
+    """Check lines of a corruption case: the invalidated checks report the error, the others pass."""
+    case = CASES[case_name]
+    values = {name: f"FAIL {error}: report" for name in case.invalidated_checks}
+    values.update(overrides or {})
+    return check_lines(case_name, tool, values)
+
+
+class CorruptionTest(unittest.TestCase):
+    """Negative report cases: the five reproductions of the re-review."""
+
+    def test_expected_corruption_passes(self) -> None:
+        for name, tgt in (
+            ("neg_report_vivado_log_truncated", VIVADO),
+            ("neg_report_trace_truncated", DIAMOND_LSE),
+            ("neg_report_smarttime_missing", LIBERO),
+            ("neg_report_netlist", VIVADO),
+        ):
+            with self.subTest(case=name):
+                status, message = judge(name, tgt, corrupt_lines(name, tgt.tool, CASES[name].expected_error))
+                self.assertEqual(status, "passed", message)
+                self.assertIn("negative case", message)
+
+    def test_vivado_log_truncated_with_wrong_register_count(self) -> None:
+        lines = corrupt_lines("neg_report_vivado_log_truncated", "vivado", "LM_ERROR: Vivado log is truncated", {"registers": "FAIL expected=8 found=0"})
+        status, message = judge("neg_report_vivado_log_truncated", VIVADO, lines)
+        self.assertEqual(status, "failed")
+        self.assertIn("unexpected failing checks: registers", message)
+
+    def test_vivado_log_truncated_with_register_check_missing(self) -> None:
+        lines = [line for line in corrupt_lines("neg_report_vivado_log_truncated", "vivado", "LM_ERROR: Vivado log is truncated") if " registers " not in line]
+        status, message = judge("neg_report_vivado_log_truncated", VIVADO, lines)
+        self.assertEqual(status, "failed")
+        self.assertIn("missing: registers", message)
+
+    def test_synplify_log_truncated_with_wrong_register_count(self) -> None:
+        lines = corrupt_lines("neg_report_synplify_log_truncated", "diamond", "LM_ERROR: Synplify log is truncated", {"registers": "FAIL expected=8 found=11"})
+        status, message = judge("neg_report_synplify_log_truncated", DIAMOND_SYNPLIFY, lines)
+        self.assertEqual(status, "failed")
+        self.assertIn("registers", message)
+
+    def test_diamond_netlist_empty_with_unscored_maxdelay(self) -> None:
+        lines = corrupt_lines(
+            "neg_report_diamond_netlist_empty", "diamond", "LM_ERROR: ldbanno netlist is empty",
+            {"constraint:lm_synth_cdc_fixture:2:scored": "FAIL items_scored=0"},
         )
-        self.assertEqual(rv.apply_expected_error(case, mixed, False)["status"], "failed")
+        status, message = judge("neg_report_diamond_netlist_empty", DIAMOND_SYNPLIFY, lines)
+        self.assertEqual(status, "failed")
+        self.assertIn("constraint:lm_synth_cdc_fixture:2:scored", message)
 
-    def test_invalid_original_report_fails(self) -> None:
-        case = CASES["neg_report_trace_truncated"]
-        result = {"status": "failed", "message": "test_corrupt: the original report is not complete: LM_ERROR: TRACE report is missing", "checks": []}
-        self.assertEqual(rv.apply_expected_error(case, result, False)["status"], "failed")
+    def test_other_lm_error_or_intact_check_fails(self) -> None:
+        name = "neg_report_trace_truncated"
+        error = CASES[name].expected_error
+        lines = corrupt_lines(name, "diamond", error, {"chain:bit:count": "FAIL LM_ERROR: Diamond map report is truncated: x"})
+        status, message = judge(name, DIAMOND_LSE, lines)
+        self.assertEqual(status, "failed")
+        self.assertIn("unexpected errors besides the corruption", message)
+        lines = corrupt_lines(name, "diamond", error, {"constraint:lm_synth_cdc_fixture:2:scored": "PASS items_scored=4"})
+        status, message = judge(name, DIAMOND_LSE, lines)
+        self.assertEqual(status, "failed")
+        self.assertIn("did not invalidate", message)
+        lines = corrupt_lines(name, "diamond", "LM_ERROR: TRACE report is missing")
+        self.assertEqual(judge(name, DIAMOND_LSE, lines)[0], "failed")
 
-    def test_corrupt_requires_complete_original(self) -> None:
+    def test_tool_failure_signal_and_unrelated_errors(self) -> None:
+        case = CASES["neg_cdc_fixture_libero_pin_colon"]
+        log = textwrap.dedent(
+            """\
+            Error: SDC0021: /x/lm_synth_top_timing.sdc:4: Invalid max delay constraint: the -from value [get_pins {*_lmcdc_src*:CLK}] is incorrect.
+            Error: SDC0023: /x/lm_synth_top_timing.sdc:4: Invalid max delay constraint: the -to value [get_pins {*_lmcdc_s1*:D}] is incorrect.
+            Error while executing command check_constraints:
+            Error: The command 'run_tool' failed.
+            LM_ERROR:
+            Error: Failure when executing Tcl script. [ Line 5 ]
+            Error: The Execute Script command failed.
+            """
+        )
         with tempfile.TemporaryDirectory() as tmp:
             case_dir = Path(tmp)
-            for name in ("neg_report_smarttime_missing", "neg_report_diamond_netlist_empty", "neg_report_trace_truncated"):
+            (case_dir / "libero.log").write_text(log)
+            self.assertEqual(rv.judge_tool_failure(case, case_dir, 1)[0], "passed")
+            # the stdout copy of Libero has two spaces after "Error:"
+            (case_dir / "stdout.log").write_text(log.replace("Error: ", "Error:  "))
+            self.assertEqual(rv.judge_tool_failure(case, case_dir, 1)[0], "passed")
+            (case_dir / "stdout.log").unlink()
+            # simulated SIGSEGV after SDC0021: fails whatever the log says
+            status, message = rv.judge_tool_failure(case, case_dir, -signal.SIGSEGV)
+            self.assertEqual(status, "failed")
+            self.assertIn("SIGSEGV", message)
+            self.assertEqual(rv.judge_tool_failure(case, case_dir, 0)[0], "failed")
+            (case_dir / "libero.log").write_text(log + "Error: Synthesis failed: license not available.\n")
+            status, message = rv.judge_tool_failure(case, case_dir, 1)
+            self.assertEqual(status, "failed")
+            self.assertIn("unrelated tool errors", message)
+            (case_dir / "libero.log").write_text("\n".join(log.splitlines()[1:]) + "\n")
+            status, message = rv.judge_tool_failure(case, case_dir, 1)
+            self.assertEqual(status, "failed")
+            self.assertIn("SDC0021", message)
+
+
+class OriginalReportTest(unittest.TestCase):
+    """Originals must pass the normal validators before a corruption."""
+
+    def test_incomplete_originals_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            case_dir = Path(tmp)
+            for name, tgt in (
+                ("neg_report_smarttime_missing", LIBERO),
+                ("neg_report_diamond_netlist_empty", DIAMOND_SYNPLIFY),
+                ("neg_report_trace_truncated", DIAMOND_LSE),
+                ("neg_report_vivado_log_truncated", VIVADO),
+            ):
                 with self.subTest(case=name):
-                    self.assertIn("not complete", rv.corrupt_report(CASES[name], case_dir))
-            report = case_dir / "reports" / "lm_smarttime_checks.txt"
-            report.parent.mkdir()
+                    self.assertIn("not complete", rv.corrupt_report(tgt, CASES[name], case_dir))
+
+    def test_original_must_be_complete_not_passing(self) -> None:
+        case = CASES["neg_report_panel_empty"]
+        names = rv.expected_check_names(case, "quartus")
+        with tempfile.TemporaryDirectory() as tmp:
+            case_dir = Path(tmp)
+            # a shift-register design: no_shift_register fails on the original, which is complete
+            failing = [f"LM_CHECK FAIL {name} shift_taps_registers=248" for name in names]
+            with mock.patch.object(rv, "collect_checks", return_value=failing):
+                self.assertEqual(rv.original_evaluation_error(QUARTUS, case, case_dir), "")
+            error = [f"LM_CHECK FAIL {name} LM_ERROR: Analysis & Synthesis report is truncated: x" for name in names]
+            with mock.patch.object(rv, "collect_checks", return_value=error):
+                self.assertIn("truncated", rv.original_evaluation_error(QUARTUS, case, case_dir))
+            with mock.patch.object(rv, "collect_checks", return_value=[]):
+                self.assertIn("missing", rv.original_evaluation_error(QUARTUS, case, case_dir))
+
+    def test_smarttime_output_needs_every_check(self) -> None:
+        expected = rv.constraint_check_names(CASES["neg_report_smarttime_missing"], "libero")
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "lm_smarttime_checks.txt"
             report.write_text("LM_CHECK PASS constraints:listed expected=4 listed=4\n")
-            self.assertEqual(rv.corrupt_report(CASES["neg_report_smarttime_missing"], case_dir), "")
-            self.assertFalse(report.exists())
+            self.assertIn("incomplete", rv.smarttime_output_error(report, expected))
+            report.write_text("".join(f"LM_CHECK PASS {name} x\n" for name in expected))
+            self.assertEqual(rv.smarttime_output_error(report, expected), "")
+
+    def test_diamond_netlist_header_only_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "netlist_map.vo"
+            path.write_text("module lm_synth_top (\n")
+            self.assertIn("LM_ERROR", rv.diamond_netlist_error(path, "lm_synth_top"))
+            path.write_text("module lm_synth_top ( a );\nendmodule\n")
+            self.assertIn("no register", rv.diamond_netlist_error(path, "lm_synth_top"))
+            path.write_text(NETLIST)
+            self.assertEqual(rv.diamond_netlist_error(path, "lm_synth_top"), "")
+
+    def test_missing_panel_is_a_clear_failure(self) -> None:
+        case = CASES["neg_report_panel_empty"]
+        with tempfile.TemporaryDirectory() as tmp:
+            case_dir = Path(tmp)
+            (case_dir / f"{rv.QUARTUS_PROJECT}.map.rpt").write_text("; Analysis & Synthesis Summary ;\n+--+\n")
+            with mock.patch.object(rv, "original_evaluation_error", return_value=""), mock.patch.object(rv, "original_report_error", return_value=""):
+                message = rv.corrupt_report(QUARTUS, case, case_dir)
+            self.assertIn("has no panel 'Registers Packed Into Inferred Megafunctions'", message)
+
+
+class QuartusDetailTest(unittest.TestCase):
+    def test_ignored_rows_and_skew_state(self) -> None:
+        ignored = textwrap.dedent(
+            """\
+            ; Set False Path ;
+            +----------------+-------+------------+------+---------+----------+----------------------------------+------------------------+----------+
+            ; SDC Command    ; Flags ; From Flags ; From ; Through ; To Flags ; To                               ; Location               ; Comments ;
+            +----------------+-------+------------+------+---------+----------+----------------------------------+------------------------+----------+
+            ; set_false_path ;       ;            ;      ;         ; -to      ; [get_registers {*s_din_meta[0]}] ; run_quartus_sta.tcl:27 ; Ignored  ;
+            +----------------+-------+------------+------+---------+----------+----------------------------------+------------------------+----------+
+            """
+        )
+        self.assertEqual(rv.ignored_sdc_rows(ignored), ["set_false_path -to [get_registers {*s_din_meta[0]}]"])
+        self.assertTrue(rv.max_skew_report_empty("-------------------\n; Report Max Skew ;\n-------------------\nNothing to report.\n"))
+        row = ["Fully overridden ", " set_max_delay ", "", " -from ", " [get_registers {a}] ", "", " -to ", " [get_registers {b}] ", " 7.300 "]
+        self.assertEqual(rv.quartus_exception_row(row), "Fully overridden: set_max_delay [get_registers {a}] -> [get_registers {b}]")
+
+    def test_warning_ids(self) -> None:
+        self.assertEqual(rv.warning_id("WARNING: [Synth 8-614] signal 'load_i' is read"), "Synth 8-614")
+        self.assertEqual(rv.warning_id("Warning (10492): VHDL Process Statement warning"), "10492")
+        self.assertEqual(rv.warning_id('@W: CG296 :"x.vhd":42:14:42:20|Incomplete sensitivity list'), "CG296")
+        self.assertEqual(rv.warning_id("WARNING - synthesis: Mapping latch \\inst_dut/x to logic"), "Mapping latch")
 
 
 METHODOLOGY = textwrap.dedent(
@@ -270,7 +521,13 @@ METHODOLOGY = textwrap.dedent(
 
 def methodology(count: int, indent: str = "") -> str:
     rows = f"| TIMING-24 | Warning  | Overridden Max delay datapath only | {count}          |\n" if count else ""
-    details = "".join(f"{indent}TIMING-24#{k} Warning\nOverridden Max delay datapath only\n\n" for k in range(1, count + 1))
+    details = "".join(
+        f"{indent}TIMING-24#{k} Warning\nOverridden Max delay datapath only  \n"
+        f"An asynchronous set_clock_groups or a set_false path (see constraint position 3 in the Timing Constraints window "
+        f"in Vivado IDE) between clocks a and b overrides a set_max_delay -datapath_only (position {3 + k}). "
+        f"It is not advised to override this kind of constraint\nRelated violations: <none>\n\n"
+        for k in range(1, count + 1)
+    )
     return METHODOLOGY.format(count=count, rows=rows, details=details)
 
 
@@ -284,6 +541,20 @@ class MethodologyTest(unittest.TestCase):
         count, error = rv.methodology_timing24("Report Methodology\n")
         self.assertIsNone(count)
         self.assertIn("no '1. REPORT SUMMARY'", error)
+
+    def test_positions(self) -> None:
+        self.assertEqual(rv.methodology_positions(methodology(2)), [4, 5])
+
+    def test_truncated_records_rejected(self) -> None:
+        full = methodology(2)
+        # cut right after the last violation identifier, or inside a record
+        for cut in (full.index("TIMING-24#2") + len("TIMING-24#2 Warning\n"), full.rindex("Related violations")):
+            with self.subTest(cut=cut):
+                count, error = rv.methodology_timing24(full[:cut])
+                self.assertIsNone(count)
+                self.assertIn("incomplete TIMING-24#2", error)
+        # details section without its underline
+        self.assertIsNone(rv.methodology_timing24(full.replace("2. REPORT DETAILS\n-----------------\n", "2. REPORT DETAILS\n"))[0])
 
     def test_truncated_and_malformed_rejected(self) -> None:
         full = methodology(2)
@@ -343,6 +614,20 @@ class DiamondNetlistTest(unittest.TestCase):
             ],
         )
 
+    def test_primitive_directly_in_io_logic(self) -> None:
+        text = textwrap.dedent(
+            """\
+            module lm_synth_top ( q_o );
+              q_o_MGIOL q_o_MGIOL( .TXDATA0(b) );
+            endmodule
+            module q_o_MGIOL ( input TXDATA0 );
+              FD1P3DX \\inst_dut_s_x_lmcdc_snio ( .D(TXDATA0) );
+            endmodule
+            """
+        )
+        regs = rv.diamond_registers(text, "lm_synth_top")
+        self.assertEqual([(reg.primitive, reg.in_io_logic) for reg in regs], [("FD1P3DX", True)])
+
     def test_unknown_top(self) -> None:
         self.assertEqual(rv.diamond_registers(NETLIST, "other_top"), [])
 
@@ -376,6 +661,23 @@ class EnvironmentTest(unittest.TestCase):
                 os.environ.pop("LM_TEST_LEAK", None)
 
 
+class ExecutableTest(unittest.TestCase):
+    def test_no_runner_path_fallback(self) -> None:
+        self.assertIsNone(rv.resolve_executable("sh", {}))
+        self.assertIsNone(rv.resolve_executable("sh", {"PATH": ""}))
+        sh = rv.resolve_executable("sh", {"PATH": "/usr/bin:/bin"})
+        self.assertTrue(sh and Path(sh).is_absolute())
+        self.assertEqual(rv.resolve_executable(sh, {}), sh)
+        self.assertIsNone(rv.resolve_executable("/nonexistent/vivado", {"PATH": "/usr/bin"}))
+
+    def test_diamond_preference_case_needs_timing(self) -> None:
+        case = rv.SynthCase(
+            name="t", entity="e", category="c", generics={}, ports=[], tags=[], description="",
+            options={"preference_checks": [{"label": "x", "preference": "BLOCK ASYNCPATHS", "scored": "positive"}]},
+        )
+        self.assertTrue(rv.diamond_needs_timing(case))
+
+
 class OutputDirectoryTest(unittest.TestCase):
     def test_repository_locations(self) -> None:
         self.assertEqual(rv.output_location_error(rv.REPO_ROOT / "vendor_synth_out" / "x"), "")
@@ -383,6 +685,23 @@ class OutputDirectoryTest(unittest.TestCase):
         self.assertIn("not ignored", rv.output_location_error(rv.REPO_ROOT))
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(rv.output_location_error(Path(tmp)), "")
+
+    def test_exclusion_of_summary_name_only_is_not_enough(self) -> None:
+        """A Git exclusion that matches only one summary file name does not pass the guard."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            (repo / ".gitignore").write_text("out/summary.json\nignored/\nmixed/*\n!mixed/keep/\n")
+            with mock.patch.object(rv, "REPO_ROOT", repo):
+                self.assertIn("not ignored", rv.output_location_error(repo / "out"))
+                self.assertIn("not ignored", rv.output_location_error(repo / "out" / "camp"))
+                self.assertEqual(rv.output_location_error(repo / "ignored" / "camp"), "")
+                self.assertEqual(rv.output_location_error(repo / "mixed" / "camp"), "")
+                # a negated pattern re-includes the directory
+                self.assertIn("not ignored", rv.output_location_error(repo / "mixed" / "keep"))
+                with self.assertRaises(SystemExit):
+                    rv.campaign_directory(repo / "out")
+                self.assertEqual(list((repo / "out").iterdir()), [])
 
     def test_unique_campaign_directories(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -398,13 +717,14 @@ RUNNER_CHILD = textwrap.dedent(
     from pathlib import Path
     sys.path.insert(0, {synth!r})
     import run_vendor_synth as rv
+    rv.STOP_GRACE_SECONDS = {grace}
     rv.install_signal_handlers()
     lock_dir, pid_file = Path(sys.argv[1]), sys.argv[2]
     try:
         with rv.HostLock("test", lock_dir) as lock:
             print("locked", flush=True)
             rv.run_vendor_command(
-                ["sh", "-c", 'sleep 60 & echo $! > "$0"; wait', pid_file],
+                ["sh", "-c", {script!r}, pid_file],
                 Path("."), None, None, dict(__import__("os").environ), (lock.fileno(),),
             )
     except rv.Terminated:
@@ -412,13 +732,16 @@ RUNNER_CHILD = textwrap.dedent(
         sys.exit(3)
     """
 )
+# a vendor helper that ignores SIGTERM: the runner must wait for the grace
+# period and kill it
+STUBBORN = 'sh -c "trap \\"\\" TERM; sleep 60 & wait; sleep 60" & echo $! > "$0"; wait'
 
 
 @unittest.skipIf(os.name == "nt", "process groups and flock are POSIX")
 class LockAndTerminationTest(unittest.TestCase):
-    def start_runner(self, tmp: Path) -> tuple[subprocess.Popen, Path]:
+    def start_runner(self, tmp: Path, script: str = 'sleep 60 & echo $! > "$0"; wait', grace: float = 20.0) -> tuple[subprocess.Popen, Path]:
         pid_file = tmp / "vendor.pid"
-        code = RUNNER_CHILD.format(synth=str(Path(rv.__file__).parent))
+        code = RUNNER_CHILD.format(synth=str(Path(rv.__file__).parent), script=script, grace=grace)
         proc = subprocess.Popen([sys.executable, "-c", code, str(tmp), str(pid_file)], stdout=subprocess.PIPE, text=True)
         self.addCleanup(proc.stdout.close)
         self.assertEqual(proc.stdout.readline().strip(), "locked")
@@ -459,6 +782,45 @@ class LockAndTerminationTest(unittest.TestCase):
             self.assertEqual(proc.wait(timeout=30), 3)
             self.assertFalse(self.alive(vendor))
             self.assertTrue(self.lock_free(tmp))
+
+    def test_second_sigterm_during_cleanup(self) -> None:
+        """A second SIGTERM while the group is being stopped neither aborts the stop nor frees the lock early."""
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            proc, pid_file = self.start_runner(tmp, script=STUBBORN, grace=3.0)
+            helper = int(pid_file.read_text())
+            proc.send_signal(signal.SIGTERM)
+            time.sleep(0.5)
+            proc.send_signal(signal.SIGTERM)
+            time.sleep(0.5)
+            # the helper ignores SIGTERM: still alive during the grace period, lock held
+            self.assertIsNone(proc.poll())
+            self.assertTrue(self.alive(helper))
+            self.assertFalse(self.lock_free(tmp))
+            self.assertEqual(proc.wait(timeout=30), 3)
+            self.assertFalse(self.alive(helper))
+            self.assertTrue(self.lock_free(tmp))
+
+    def test_lock_file_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            target_file = tmp / "elsewhere"
+            target_file.write_text("")
+            (tmp / "lm_vendor_synth_link.lock").symlink_to(target_file)
+            with self.assertRaisesRegex(OSError, "symbolic link"):
+                with rv.HostLock("link", tmp):
+                    pass
+            (tmp / "lm_vendor_synth_dir.lock").mkdir()
+            with self.assertRaises(OSError):
+                with rv.HostLock("dir", tmp):
+                    pass
+            os.link(target_file, tmp / "lm_vendor_synth_hard.lock")
+            with self.assertRaisesRegex(OSError, "one link"):
+                with rv.HostLock("hard", tmp):
+                    pass
+            with rv.HostLock("ok", tmp):
+                mode = (tmp / "lm_vendor_synth_ok.lock").stat().st_mode & 0o777
+            self.assertEqual(mode, 0o600)
 
     def test_lock_held_by_vendor_after_runner_is_killed(self) -> None:
         with tempfile.TemporaryDirectory() as name:

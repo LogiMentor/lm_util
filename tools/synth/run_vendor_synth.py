@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import datetime as dt
 import fnmatch
 import json
@@ -41,6 +42,7 @@ import platform
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -59,6 +61,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CASES = Path(__file__).with_name("cases.toml")
 DEFAULT_CONFIG = Path(__file__).with_name("local.example.toml")
 CHECKS_FILE = Path("reports") / "lm_checks.txt"
+# Vivado writes its Tcl checks here; the runner adds the log and methodology
+# checks and writes the complete list to CHECKS_FILE
+VIVADO_TCL_CHECKS = Path("reports") / "lm_checks_tcl.txt"
 QUARTUS_PROJECT = "project"
 # Tool failures that are not caused by the design and go away on a rerun:
 # Vivado intermittently fails to read its own Tcl scripts or its .Xil scratch
@@ -181,12 +186,8 @@ class SynthCase:
         )
 
     def expected_failures(self, keys: list[str]) -> dict[str, str]:
-        """Checks that must fail, each with the regex its detail must match (the evidence)."""
+        """The complete set of checks that must fail, each with the regex its whole detail must match."""
         return dict(expectation(self.options.get("expect_failed_checks", {}), keys, {}))
-
-    def allowed_failures(self, keys: list[str]) -> list[str]:
-        """Collateral checks that may fail (or pass) besides the expected failures."""
-        return list(expectation(self.options.get("allow_failed_checks", {}), keys, []))
 
     def expected_passes(self, keys: list[str]) -> list[str]:
         return list(expectation(self.options.get("expect_passed_checks", {}), keys, []))
@@ -203,11 +204,22 @@ class SynthCase:
 
     @property
     def expected_error(self) -> str:
+        """LM_ERROR text that a test_corrupt case expects in every check the corruption invalidates."""
         return str(self.options.get("expect_error", ""))
 
     @property
     def test_corrupt(self) -> dict[str, Any]:
         return dict(self.options.get("test_corrupt", {}))
+
+    @property
+    def invalidated_checks(self) -> list[str]:
+        """Checks that the corruption of a test_corrupt case invalidates (they report the expected LM_ERROR)."""
+        return list(self.test_corrupt.get("invalidates", []))
+
+    @property
+    def expected_tool_errors(self) -> list[str]:
+        """Regexes of the complete set of error lines of a run that must fail in the vendor tool."""
+        return list(self.options.get("expect_tool_errors", []))
 
 
 EXPECTATION_KEYS = ("vivado", "quartus", "diamond", "diamond_synplify", "diamond_lse", "libero")
@@ -221,14 +233,52 @@ def expectation(table: dict[str, Any], keys: list[str], default: Any) -> Any:
     return default
 
 
+def compile_pattern(name: str, where: str, pattern: Any) -> None:
+    if not isinstance(pattern, str) or not pattern:
+        raise ValueError(f"Case {name}: {where} needs a regex")
+    try:
+        re.compile(pattern)
+    except re.error as exc:
+        raise ValueError(f"Case {name}: {where}: invalid regex: {exc}") from exc
+
+
 def validate_expectations(name: str, options: dict[str, Any]) -> None:
-    """Shape of expect_failed_checks, allow_failed_checks and expect_passed_checks.
+    """Shape of the expected outcomes of a case.
 
     expect_failed_checks maps each tool key to a table check name -> regex:
-    a check expected to fail must also show the evidence of the intended
-    condition in its detail. The other two map each tool key to a list.
+    the complete set of checks expected to fail, each with a regex that the
+    whole detail must match (the evidence of the intended condition: exact
+    counts, rows, statuses). expect_passed_checks maps each tool key to a
+    list of check names. A test_corrupt case names the report, the mode,
+    the checks the corruption invalidates and (expect_error) the LM_ERROR
+    text they report. expect_tool_errors lists the regexes of the complete
+    set of error lines of a run that must fail in the vendor tool.
     """
-    for option in ("expect_failed_checks", "allow_failed_checks", "expect_passed_checks"):
+    if "allow_failed_checks" in options:
+        raise ValueError(
+            f"Case {name}: allow_failed_checks is not supported: declare every failing check in "
+            "expect_failed_checks with the regex of its detail"
+        )
+    corrupt = options.get("test_corrupt")
+    if corrupt is not None:
+        if not isinstance(corrupt, dict) or not corrupt.get("report"):
+            raise ValueError(f"Case {name}: test_corrupt needs a report")
+        invalidates = corrupt.get("invalidates")
+        if not isinstance(invalidates, list) or not invalidates or not all(isinstance(item, str) for item in invalidates):
+            raise ValueError(f"Case {name}: test_corrupt needs 'invalidates', the list of checks the corruption invalidates")
+        if not options.get("expect_error"):
+            raise ValueError(f"Case {name}: test_corrupt needs expect_error, the LM_ERROR text of the invalidated checks")
+    elif options.get("expect_error"):
+        raise ValueError(f"Case {name}: expect_error applies to test_corrupt cases; a tool failure uses expect_tool_errors")
+    tool_errors = options.get("expect_tool_errors")
+    if tool_errors is not None:
+        if not isinstance(tool_errors, list) or not tool_errors:
+            raise ValueError(f"Case {name}: expect_tool_errors must be a non-empty list of regexes")
+        for pattern in tool_errors:
+            compile_pattern(name, "expect_tool_errors", pattern)
+        if corrupt is not None or options.get("expect_failed_checks"):
+            raise ValueError(f"Case {name}: expect_tool_errors excludes test_corrupt and expect_failed_checks")
+    for option in ("expect_failed_checks", "expect_passed_checks"):
         table = options.get(option, {})
         if not isinstance(table, dict):
             raise ValueError(f"Case {name}: {option} must be a table keyed by tool")
@@ -241,12 +291,7 @@ def validate_expectations(name: str, options: dict[str, Any]) -> None:
                         f"Case {name}: {option}.{key} must map each check to the regex of its expected detail"
                     )
                 for check, pattern in value.items():
-                    if not isinstance(pattern, str) or not pattern:
-                        raise ValueError(f"Case {name}: {option}.{key}.{check} needs an evidence regex")
-                    try:
-                        re.compile(pattern)
-                    except re.error as exc:
-                        raise ValueError(f"Case {name}: {option}.{key}.{check}: invalid regex: {exc}") from exc
+                    compile_pattern(name, f"{option}.{key}.{check}", pattern)
             elif not isinstance(value, list) or not all(isinstance(item, str) for item in value):
                 raise ValueError(f"Case {name}: {option}.{key} must be a list of check names")
 
@@ -598,7 +643,7 @@ def tcl_check_constraint(label: str, command: str, colls: list[str], proc: str =
 # exception) needs an open, non-empty netlist and a recognized report;
 # otherwise it fails with an LM_ERROR detail, which fails the case.
 VIVADO_CHECK_PROCS = r"""
-set lm_fh [open [file join $script_dir reports lm_checks.txt] w]
+set lm_fh [open [file join $script_dir reports lm_checks_tcl.txt] w]
 proc lm_check {name ok detail} {
   global lm_fh
   puts $lm_fh "LM_CHECK [expr {$ok ? {PASS} : {FAIL}}] $name $detail"
@@ -653,7 +698,7 @@ proc lm_check_constraint {label cmd colls} {
 proc lm_rows {report} {
   set rows {}
   foreach line [split $report "\n"] {
-    if {[regexp {^[0-9]+\s} $line]} { lappend rows [string trim $line] }
+    if {[regexp {^[0-9]+\s} $line]} { lappend rows [regsub -all {\s+} [string trim $line] { }] }
   }
   return $rows
 }
@@ -689,6 +734,10 @@ CHAIN_ITEMS = {
 }
 
 
+# corruptions done inside the Vivado script, on the open design
+VIVADO_TCL_CORRUPTIONS = {"netlist", "exceptions_ignored"}
+
+
 def expected_check_names(case: SynthCase, tool: str) -> list[str]:
     """Every check the generated scripts and the report parser must report."""
     names = [f"chain:{chain['label']}:{item}" for chain in case.chains for item in CHAIN_ITEMS[tool]]
@@ -701,6 +750,8 @@ def expected_check_names(case: SynthCase, tool: str) -> list[str]:
     names += [f"timing:{kind}:{spec['label']}" for kind, spec in case.timing_paths]
     if tool == "diamond":
         names += [f"preference:{spec['label']}" for spec in case.preference_checks]
+    if tool == "vivado" and case.test_corrupt.get("report") in VIVADO_TCL_CORRUPTIONS:
+        names.append("test_corrupt:original")
     return names + constraint_check_names(case, tool)
 
 
@@ -710,8 +761,15 @@ def vivado_checks(case: SynthCase) -> list[str]:
     lines = VIVADO_CHECK_PROCS.strip().splitlines()
     corrupt = case.test_corrupt.get("report", "")
     if corrupt == "netlist":
-        # negative cases only: run the checks without a synthesized design
-        lines.append("close_design")
+        # negative cases only: run the checks without a synthesized design,
+        # after checking that the original design is open and complete
+        lines.extend(
+            [
+                "set lm_orig_err [lm_netlist_error]",
+                "lm_check test_corrupt:original [expr {$lm_orig_err eq {}}] [expr {$lm_orig_err eq {} ? {complete} : $lm_orig_err}]",
+                "close_design",
+            ]
+        )
     lines.append("set lm_netlist_err [lm_netlist_error]")
     for chain in case.chains:
         lines.append(f"lm_check_chain {tcl(chain['label'])} {tcl_list(chain['signals'])} {int(chain['registers'])}")
@@ -747,7 +805,20 @@ def vivado_checks(case: SynthCase) -> list[str]:
             [
                 "set lm_exc [report_exceptions -return_string]",
                 "set lm_ign [report_exceptions -ignored -return_string]",
-                *(['set lm_ign ""'] if corrupt == "exceptions_ignored" else []),
+                # negative case: the original report must be complete before
+                # it is replaced by an empty one
+                *(
+                    [
+                        "set lm_orig_err [lm_report_error $lm_ign {report_exceptions -ignored} {Exceptions Report}]",
+                        "if {$lm_orig_err eq {} && [llength [lm_rows $lm_ign]] == 0 && [string first {No ignored timing exceptions found.} $lm_ign] < 0} {",
+                        "  set lm_orig_err {LM_ERROR: report_exceptions -ignored report is not recognized (no rows, no empty-report message)}",
+                        "}",
+                        "lm_check test_corrupt:original [expr {$lm_orig_err eq {}}] [expr {$lm_orig_err eq {} ? {complete} : $lm_orig_err}]",
+                        'set lm_ign ""',
+                    ]
+                    if corrupt == "exceptions_ignored"
+                    else []
+                ),
                 "set lm_rpt [open [file join $script_dir reports constraint_exceptions.rpt] w]",
                 "puts $lm_rpt $lm_exc",
                 "puts $lm_rpt $lm_ign",
@@ -758,8 +829,9 @@ def vivado_checks(case: SynthCase) -> list[str]:
                 "if {$lm_ign_err eq \"\" && [llength $lm_ign_rows] == 0 && [string first {No ignored timing exceptions found.} $lm_ign] < 0} {",
                 "  set lm_ign_err {LM_ERROR: report_exceptions -ignored report is not recognized (no rows, no empty-report message)}",
                 "}",
-                f"lm_check constraints:listed [expr {{$lm_exc_err eq \"\" && [llength [lm_rows $lm_exc]] == {expected}}}] "
-                f"[expr {{$lm_exc_err ne \"\" ? $lm_exc_err : \"expected={expected} listed=[llength [lm_rows $lm_exc]]\"}}]",
+                "set lm_exc_rows [lm_rows $lm_exc]",
+                f"lm_check constraints:listed [expr {{$lm_exc_err eq \"\" && [llength $lm_exc_rows] == {expected}}}] "
+                f"[expr {{$lm_exc_err ne \"\" ? $lm_exc_err : \"expected={expected} listed=[llength $lm_exc_rows] rows=[join $lm_exc_rows {{ | }}]\"}}]",
                 "lm_check constraints:not_ignored [expr {$lm_ign_err eq \"\" && [llength $lm_ign_rows] == 0}] "
                 "[expr {$lm_ign_err ne \"\" ? $lm_ign_err : \"ignored=[join $lm_ign_rows { | }]\"}]",
                 # TIMING-24: a set_max_delay -datapath_only overridden by
@@ -834,10 +906,30 @@ def methodology_timing24(text: str) -> tuple[int | None, str]:
     if len(rows) != (1 if count else 0) or table != count:
         return None, f"report summary table ({table}) does not match 'Violations found: {count}'"
     details = lines[stop + 1 :]
-    numbers = [int(match.group(1)) for line in details for match in [re.match(r"TIMING-24#(\d+)\b", line)] if match]
+    if not details or not re.fullmatch(r"-+", details[0]):
+        return None, "report details section is incomplete (no underline)"
+    starts = [index for index, line in enumerate(details) if re.match(r"TIMING-24#\d+\b", line)]
+    numbers = [int(re.match(r"TIMING-24#(\d+)", details[index]).group(1)) for index in starts]
     if numbers != list(range(1, count + 1)):
         return None, f"report lists {len(numbers)} TIMING-24 details for {count} violations"
+    # each record: "TIMING-24#k <severity>", the description, the message
+    # and "Related violations: ...", in this order
+    for number, start, stop_record in zip(numbers, starts, [*starts[1:], len(details)]):
+        record = [line for line in details[start:stop_record] if line]
+        if (
+            not re.fullmatch(r"TIMING-24#\d+ (Warning|Critical Warning|Error|Advisory)", record[0])
+            or len(record) != 4
+            or not record[1].startswith("Overridden Max delay datapath only")
+            or not re.search(r"\(position \d+\)", record[2])
+            or not record[3].startswith("Related violations:")
+        ):
+            return None, f"report has an incomplete TIMING-24#{number} record"
     return count, ""
+
+
+def methodology_positions(text: str) -> list[int]:
+    """Constraint positions of the set_max_delay -datapath_only that TIMING-24 reports overridden."""
+    return [int(value) for value in re.findall(r"overrides a set_max_delay -datapath_only \(position (\d+)\)", text)]
 
 
 def vivado_methodology_checks(case: SynthCase, case_dir: Path, reported: list[tuple[str, str, str]]) -> list[str]:
@@ -850,7 +942,8 @@ def vivado_methodology_checks(case: SynthCase, case_dir: Path, reported: list[tu
     count, error = methodology_timing24(path.read_text(encoding="utf-8", errors="ignore"))
     if error:
         return [f"LM_CHECK FAIL constraints:not_overridden LM_ERROR: report_methodology {error}: {path.name}"]
-    return [f"LM_CHECK {'PASS' if count == 0 else 'FAIL'} constraints:not_overridden timing_24={count}"]
+    positions = ",".join(str(value) for value in methodology_positions(path.read_text(encoding="utf-8", errors="ignore")))
+    return [f"LM_CHECK {'PASS' if count == 0 else 'FAIL'} constraints:not_overridden timing_24={count} positions={positions}"]
 
 
 def write_vivado_script(path: Path, target: Target, case: SynthCase, top: str, sources: list[Path]) -> list[list[str]]:
@@ -1033,7 +1126,7 @@ def lpf_frequency(port: str, period_ns: float) -> str:
 
 
 def diamond_needs_timing(case: SynthCase) -> bool:
-    return bool(case_constraints(case, "diamond")) or bool(case.timing_paths)
+    return bool(case_constraints(case, "diamond")) or bool(case.timing_paths) or bool(case.preference_checks)
 
 
 def strategy_value(value: Any) -> str:
@@ -1253,11 +1346,14 @@ def diamond_registers(text: str, top: str) -> list[NetlistRegister]:
             raise ValueError(f"recursive instantiation of module {module}")
         for cell, inst in modules[module]:
             if cell in modules:
+                # the I/O status of the instantiated module applies to the
+                # primitives it contains directly, too
+                io = in_io or bool(DIAMOND_IO_LOGIC.search(cell))
                 primitives = [inner for inner, _ in modules[cell] if inner not in modules and DIAMOND_REGISTER.match(inner)]
                 if primitives:
                     # a wrapper: its instance name is the register name
-                    found.extend(NetlistRegister(primitive, "/".join((*path, inst)), in_io) for primitive in primitives)
-                walk(cell, (*path, inst), (*stack, module), in_io or bool(DIAMOND_IO_LOGIC.search(cell)))
+                    found.extend(NetlistRegister(primitive, "/".join((*path, inst)), io) for primitive in primitives)
+                walk(cell, (*path, inst), (*stack, module), io)
             elif DIAMOND_REGISTER.match(cell) and module == top:
                 found.append(NetlistRegister(cell, "/".join((*path, inst)), in_io))
 
@@ -1352,16 +1448,9 @@ def diamond_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]
 
     if case.chains:
         net_path = case_dir / "reports" / "netlist_map.vo"
-        net_text, net_error = read_report(net_path, "ldbanno netlist")
-        if not net_error and not re.search(r"^module\s+" + re.escape(top) + r"\b", net_text, flags=re.MULTILINE):
-            net_error = f"LM_ERROR: ldbanno netlist has no module {top}: {net_path.name}"
-        try:
-            registers = [] if net_error else diamond_registers(net_text, top)
-        except ValueError as exc:
-            net_error = f"LM_ERROR: ldbanno netlist cannot be traversed: {exc}: {net_path.name}"
-            registers = []
-        if not net_error and not registers:
-            net_error = f"LM_ERROR: ldbanno netlist has no register: {net_path.name}"
+        # the same validator as for the original report of a negative case
+        net_error = diamond_netlist_error(net_path, top)
+        registers = [] if net_error else diamond_registers(net_path.read_text(encoding="utf-8", errors="ignore"), top)
         for chain in case.chains:
             label, signals, expected = chain["label"], list(chain["signals"]), int(chain["registers"])
             if net_error:
@@ -1472,75 +1561,114 @@ DEFAULT_LOCK_DIR = Path("/tmp") if os.name != "nt" else Path(tempfile.gettempdir
 
 
 class HostLock:
-    """Inter-process lock on this host, for tools with a single-seat license.
+    """Inter-process lock on this host, for tools with a single-seat license (POSIX only).
 
     Two Diamond runs at the same time fail on the license ("Licensed number
     of users already reached"); the lock makes every runner process on the
     host wait for the running case instead. The lock file lives in one
     host-wide directory (DEFAULT_LOCK_DIR, or [run] lock_dir), not in the
-    per-user temporary directory, so every runner on the host sees the same
-    lock. On POSIX the locked descriptor is passed to the vendor processes
-    (fileno()): the lock stays held until the last of them exits, even if
-    the runner itself is killed.
+    per-user temporary directory. It is opened without following a
+    symbolic link and must be a regular file with one link, owned by the
+    user running the campaign; its permissions are set on the verified
+    descriptor. The locked descriptor is passed to the vendor processes
+    (fileno()) and never unlocked explicitly: the lock stays held until the
+    last of them has exited and closed it, even if the runner itself is
+    killed.
     """
 
     def __init__(self, name: str, directory: Path = DEFAULT_LOCK_DIR) -> None:
         self.path = directory / f"lm_vendor_synth_{name}.lock"
-        self.handle: Any = None
+        self.fd = -1
 
     def fileno(self) -> int:
-        return self.handle.fileno()
+        return self.fd
+
+    def open_verified(self) -> int:
+        if os.name == "nt":
+            raise OSError("the host lock is supported on POSIX hosts only")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        try:
+            fd = os.open(self.path, flags, 0o600)
+        except OSError as exc:
+            raise OSError(f"cannot open the lock file {self.path} (a symbolic link is refused): {exc}") from exc
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise OSError(f"the lock file {self.path} is not a regular file with one link")
+            if info.st_uid != os.getuid():
+                raise OSError(
+                    f"the lock file {self.path} belongs to another user (uid {info.st_uid}); "
+                    "set [run] lock_dir to a directory of your own"
+                )
+            os.fchmod(fd, 0o600)
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
 
     def __enter__(self) -> "HostLock":
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.handle = self.path.open("a+")
-        with contextlib.suppress(OSError):
-            self.path.chmod(0o666)
-        if os.name == "nt":
-            import msvcrt
+        import fcntl
 
-            while True:
-                try:
-                    msvcrt.locking(self.handle.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    time.sleep(1.0)
-        else:
-            import fcntl
-
+        self.fd = self.open_verified()
+        try:
             try:
-                fcntl.flock(self.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 print(f"  waiting for {self.path}")
-                fcntl.flock(self.handle, fcntl.LOCK_EX)
+                fcntl.flock(self.fd, fcntl.LOCK_EX)
+        except BaseException:
+            os.close(self.fd)
+            raise
         return self
 
     def __exit__(self, *exc: object) -> None:
-        if os.name == "nt":
-            import msvcrt
-
-            self.handle.seek(0)
-            msvcrt.locking(self.handle.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(self.handle, fcntl.LOCK_UN)
-        self.handle.close()
+        # closing, not unlocking: a vendor process that still holds the
+        # inherited descriptor keeps the lock
+        os.close(self.fd)
+        self.fd = -1
 
 
 class Terminated(Exception):
     """The runner received SIGTERM or SIGHUP."""
 
 
+TERMINATION_SIGNALS = tuple(getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, name))
+TERMINATING = {"active": False}
+
+
 def install_signal_handlers() -> None:
-    """Turn SIGTERM and SIGHUP into an exception, so that the vendor processes are stopped first."""
+    """Turn the first SIGINT, SIGTERM or SIGHUP into an exception; ignore later ones.
+
+    The exception stops the running case: its vendor process group is
+    stopped and reaped before the campaign ends. A second signal during
+    that cleanup is ignored, so that it cannot interrupt it.
+    """
 
     def handler(signum: int, _frame: Any) -> None:
+        if TERMINATING["active"]:
+            print(f"  signal {signum} ignored: stopping the vendor processes")
+            return
+        TERMINATING["active"] = True
+        if signum == getattr(signal, "SIGINT", None):
+            raise KeyboardInterrupt
         raise Terminated(f"terminated by signal {signum}")
 
-    for name in ("SIGTERM", "SIGHUP"):
-        if hasattr(signal, name):
-            signal.signal(getattr(signal, name), handler)
+    for signum in TERMINATION_SIGNALS:
+        signal.signal(signum, handler)
+
+
+@contextlib.contextmanager
+def deferred_signals() -> Any:
+    """Defer SIGINT, SIGTERM and SIGHUP while a vendor process group is stopped."""
+    if os.name == "nt" or not hasattr(signal, "pthread_sigmask"):
+        yield
+        return
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, TERMINATION_SIGNALS)
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
 STOP_GRACE_SECONDS = 20.0
@@ -1562,11 +1690,20 @@ def group_alive(pgid: int) -> bool:
 
 
 def stop_group(proc: subprocess.Popen[Any]) -> None:
-    """Stop a vendor process and every process of its group, then reap it."""
+    """Stop a vendor process and every process of its group, then reap it.
+
+    Termination signals are deferred until the group is stopped. On Windows
+    only the vendor process itself is stopped.
+    """
     if os.name == "nt":
         proc.kill()
         proc.wait()
         return
+    with deferred_signals():
+        stop_posix_group(proc)
+
+
+def stop_posix_group(proc: subprocess.Popen[Any]) -> None:
     pgid = proc.pid
     if signal_group(pgid, signal.SIGTERM):
         deadline = time.monotonic() + STOP_GRACE_SECONDS
@@ -1605,38 +1742,64 @@ def run_vendor_command(command: list[str], cwd: Path, stdout: Any, stderr: Any, 
     return returncode
 
 
-def output_location_error(base: Path) -> str:
-    """Error when results would be written to a directory of the repository that Git does not ignore.
+SUMMARY_FILES = ("summary.json", "summary.md")
+
+
+def output_location_error(campaign: Path) -> str:
+    """Error when results would be written to a path of the repository that Git does not ignore.
 
     The results record the host name and local paths, so inside the
-    repository they must stay in ignored directories (vendor_synth_out/).
+    repository the campaign directory and both summaries must be ignored
+    (vendor_synth_out/).
     """
-    resolved = base.resolve()
+    resolved = campaign.resolve()
     if resolved != REPO_ROOT and REPO_ROOT not in resolved.parents:
         return ""
-    relative = (resolved / "summary.json").relative_to(REPO_ROOT).as_posix()
+    paths = [resolved.relative_to(REPO_ROOT).as_posix() + "/"] + [
+        (resolved / name).relative_to(REPO_ROOT).as_posix() for name in SUMMARY_FILES
+    ]
     try:
-        proc = subprocess.run(["git", "-C", str(REPO_ROOT), "check-ignore", "-q", "--", relative], capture_output=True, check=False)
-    except OSError as exc:
-        return f"cannot check whether {base} is ignored by Git ({exc}); use a directory outside the repository"
-    if proc.returncode == 0:
-        return ""
-    if proc.returncode == 1:
-        return (
-            f"output directory {base} is inside the repository and not ignored by Git: the results record "
-            "the host name and local paths; use vendor_synth_out/ or a directory outside the repository"
+        proc = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "check-ignore", "--no-index", "--verbose", "--non-matching", "--", *paths],
+            capture_output=True,
+            text=True,
+            check=False,
         )
-    return f"cannot check whether {base} is ignored by Git: {proc.stderr.decode(errors='replace').strip()}"
+    except OSError as exc:
+        return f"cannot check whether {campaign} is ignored by Git ({exc}); use a directory outside the repository"
+    if proc.returncode not in {0, 1}:
+        return f"cannot check whether {campaign} is ignored by Git: {proc.stderr.strip()}"
+    # --verbose --non-matching lists every path as "<source>:<line>:<pattern>\t<path>";
+    # no pattern ("::") or a negated pattern ("!...") means not ignored
+    not_ignored = [
+        line.split("\t", 1)[-1]
+        for line in proc.stdout.splitlines()
+        if line.split("\t", 1)[0].split(":", 2)[-1] in {""} or line.split("\t", 1)[0].split(":", 2)[-1].startswith("!")
+    ]
+    if not_ignored or len(proc.stdout.splitlines()) != len(paths):
+        return (
+            f"output directory {campaign} is inside the repository and not ignored by Git "
+            f"({', '.join(not_ignored) or 'unverified'}): the results record the host name and local paths; "
+            "use vendor_synth_out/ or a directory outside the repository"
+        )
+    return ""
 
 
 def campaign_directory(base: Path) -> Path:
-    """A new, unique directory for one campaign, created atomically below base."""
-    error = output_location_error(base)
-    if error:
-        raise SystemExit(f"ERROR: {error}")
+    """A new, unique directory for one campaign, created atomically below base.
+
+    The directory and both summary paths are checked against the Git ignore
+    rules before anything is written to them; a directory that is not
+    ignored is removed again.
+    """
     base.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now(tz=dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    return Path(tempfile.mkdtemp(prefix=f"{stamp}_", dir=base))
+    campaign = Path(tempfile.mkdtemp(prefix=f"{stamp}_", dir=base))
+    error = output_location_error(campaign)
+    if error:
+        campaign.rmdir()
+        raise SystemExit(f"ERROR: {error}")
+    return campaign
 
 
 # --- Microchip Libero SoC -------------------------------------------------------
@@ -1820,7 +1983,7 @@ def libero_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]:
             check("registers", not net_error and len(registers) == case.registers, net_error or f"expected={case.registers} found={len(registers)}")
         if case.no_shift_register:
             rams = [f"{name}({cell})" for cell, name in cells if cell.startswith("RAM")]
-            check("no_shift_register", not net_error and not rams, net_error or f"ram_cells={len(rams)}" + (f" first={rams[0]}" if rams else ""))
+            check("no_shift_register", not net_error and not rams, net_error or f"ram_cells={len(rams)} cells={','.join(rams)}")
 
     if case.no_warnings:
         text = "" if srr_error else srr_path.read_text(encoding="utf-8", errors="ignore")
@@ -1828,11 +1991,19 @@ def libero_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]:
         check("no_warnings", ok, detail)
 
     if case_constraints(case, "libero"):
+        # every SmartTime check: a missing or incomplete output reports an
+        # LM_ERROR for each check it does not give
         st_path = case_dir / "reports" / "lm_smarttime_checks.txt"
-        if st_path.exists():
-            lines.extend(line for line in st_path.read_text(encoding="utf-8", errors="ignore").splitlines() if line.startswith("LM_CHECK"))
-        else:
-            check("constraints:listed", False, "LM_ERROR: SmartTime check output is missing: lm_smarttime_checks.txt")
+        expected = constraint_check_names(case, "libero")
+        st_error = smarttime_output_error(st_path, expected)
+        st_lines = [] if not st_path.exists() else [
+            line for line in st_path.read_text(encoding="utf-8", errors="ignore").splitlines() if line.startswith("LM_CHECK")
+        ]
+        lines.extend(st_lines)
+        given = {name for _, name, _ in parse_check_lines(st_lines)}
+        for name in expected:
+            if name not in given:
+                check(name, False, st_error or f"LM_ERROR: SmartTime check output has no {name}")
     return lines
 
 
@@ -1865,10 +2036,16 @@ def write_script(target: Target, case: SynthCase, case_dir: Path, sources: list[
 
 
 def resolve_executable(command: str, env: dict[str, str]) -> str | None:
-    """Path of a tool executable, searched in the PATH of the target environment."""
-    if Path(command).exists():
-        return command
-    return shutil.which(command, path=env.get("PATH"))
+    """Path of a tool executable: an absolute path, or a name searched in the PATH of the target environment.
+
+    Without a PATH in the target environment only an absolute executable is
+    accepted: the PATH of the runner is never searched.
+    """
+    if Path(command).is_absolute():
+        return command if Path(command).is_file() and os.access(command, os.X_OK) else None
+    if not env.get("PATH"):
+        return None
+    return shutil.which(command, path=env["PATH"])
 
 
 def expectation_patterns(target: Target, case: SynthCase) -> list[str]:
@@ -2137,13 +2314,34 @@ def max_skew_report_error(path: Path) -> str:
     text, error = read_report(path, kind)
     if error:
         return error
-    lines = [line.rstrip() for line in text.splitlines()]
-    if "; Report Max Skew ;" in lines and "Nothing to report." in lines:
+    if max_skew_report_empty(text):
         return ""
     rows, error = rpt_table(text, MAX_SKEW_PANEL, MAX_SKEW_COLUMNS, kind)
     if rows is None:
         return f"LM_ERROR: {kind} is not recognized: {path.name}"
     return error
+
+
+def quartus_exception_row(row: list[str]) -> str:
+    """'<status>: <command> <from> -> <to>' of a Report Exceptions Summary row."""
+    cells = [cell.strip() for cell in row]
+    return f"{cells[0]}: {cells[1]} {cells[4]} -> {cells[7]}"
+
+
+def max_skew_report_empty(text: str) -> bool:
+    lines = [line.rstrip() for line in text.splitlines()]
+    return "; Report Max Skew ;" in lines and "Nothing to report." in lines
+
+
+def ignored_sdc_rows(text: str) -> list[str]:
+    """'<command> <from flag> <from> <to flag> <to>' of every ignored SDC command (data rows of the SDC Command panels)."""
+    found: list[str] = []
+    for line in text.splitlines():
+        if not line.startswith("; set_"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip(";").split(";")]
+        found.append(" ".join(cell for cell in (cells[0], cells[2], cells[3], cells[5], cells[6]) if cell))
+    return found
 
 
 def max_skew_rows(text: str) -> list[list[str]]:
@@ -2153,13 +2351,15 @@ def max_skew_rows(text: str) -> list[list[str]]:
 
 
 def ignored_report_error(path: Path) -> str:
-    """Empty when the report states that nothing was ignored or lists SDC commands."""
+    """Empty when the report states that nothing was ignored, or lists ignored SDC commands."""
     kind = "ignored-constraints report"
     text, error = read_report(path, kind)
     if error:
         return error
     lines = text.splitlines()
-    if "No constraints were ignored." not in lines and not any(line.startswith("; SDC Command ") for line in lines):
+    nothing = "No constraints were ignored." in lines
+    rows = ignored_sdc_rows(text)
+    if not nothing and not rows:
         return f"LM_ERROR: {kind} is not recognized: {path.name}"
     return ""
 
@@ -2213,7 +2413,22 @@ def warning_check(text: str, error: str, pattern: str, files: list[str], allowed
     found = warnings_naming(text.splitlines(), pattern, files)
     accepted = [line for line in found if any(re.search(regex, line) for regex in allowed or [])]
     found = [line for line in found if line not in accepted]
-    return not found, f"warnings={len(found)} allowed={len(accepted)}" + (f" first={found[0]}" if found else "")
+    detail = f"warnings={len(found)} allowed={len(accepted)} ids={','.join(warning_id(line) for line in found)}"
+    return not found, detail + (f" first={found[0]}" if found else "")
+
+
+def warning_id(line: str) -> str:
+    """Message identifier of a warning line: Vivado 'Synth 8-614', Quartus '10492', Synplify 'CG296'.
+
+    LSE warnings carry no identifier: the leading words of the message
+    stand for it ('Mapping latch').
+    """
+    for pattern in (r"WARNING: \[([^\]]+)\]", r"Warning \((\d+)\)", r"^@W:\s*([A-Z]+\d+)"):
+        match = re.search(pattern, line)
+        if match:
+            return match.group(1)
+    match = re.match(r"WARNING - \w+: ([A-Za-z ]+)", line.strip())
+    return match.group(1).strip() if match else "?"
 
 
 def vivado_log_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]:
@@ -2302,29 +2517,43 @@ def quartus_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]
         # the report states that no exceptions were found (no rows)
         panel = None if exc_error else rpt_table(exc_path.read_text(encoding="utf-8", errors="ignore"), EXCEPTIONS_PANEL, EXCEPTIONS_COLUMNS, "")[0]
         rows = panel if panel is not None else []
-        invalid = [row[1].strip() + " " + row[7].strip() for row in rows if row[0].strip() == "Invalid" and len(row) > 7]
+        # each exception as "<status>: <command> <from> -> <to>", so that an
+        # expected outcome names every exception and its status exactly
+        listed = [quartus_exception_row(row) for row in rows]
+        invalid = [item for item, row in zip(listed, rows) if row[0].strip() == "Invalid"]
         # "Fully overridden" / "Partially overridden": a clock group or a
         # false path takes precedence over the exception (report_sdc
         # -ignored does not list it)
-        overridden = [row[0].strip() + ": " + row[1].strip() + " " + row[7].strip() for row in rows if "overridden" in row[0].lower()]
-        check("constraints:listed", not exc_error and len(rows) == expected, exc_error or f"expected={expected} listed={len(rows)}")
+        overridden = [item for item, row in zip(listed, rows) if "overridden" in row[0].lower()]
+        check(
+            "constraints:listed",
+            not exc_error and len(rows) == expected,
+            exc_error or f"expected={expected} listed={len(rows)} rows={' | '.join(listed)}",
+        )
         check("constraints:valid", not exc_error and bool(rows) and not invalid, exc_error or f"invalid={' | '.join(invalid)}")
         check(
             "constraints:not_overridden",
             not exc_error and bool(rows) and not overridden,
-            exc_error or f"overridden={len(overridden)}" + (f" first={overridden[0]}" if overridden else ""),
+            exc_error or f"overridden={len(overridden)} rows={' | '.join(overridden)}",
         )
         if any(command.startswith("set_max_skew") for _, command, _ in constraints):
             skew_path = case_dir / "reports" / "constraint_max_skew.rpt"
             skew_error = max_skew_report_error(skew_path)
-            skew_rows = [] if skew_error else max_skew_rows(skew_path.read_text(encoding="utf-8", errors="ignore"))
-            check("constraints:max_skew_reported", not skew_error and bool(skew_rows), skew_error or f"rows={len(skew_rows)}")
+            skew_text = "" if skew_error else skew_path.read_text(encoding="utf-8", errors="ignore")
+            skew_rows = max_skew_rows(skew_text) if skew_text else []
+            # "report=empty": the report states "Nothing to report."
+            state = "empty" if skew_text and not skew_rows and max_skew_report_empty(skew_text) else "table"
+            check(
+                "constraints:max_skew_reported",
+                not skew_error and bool(skew_rows),
+                skew_error or f"report={state} rows={len(skew_rows)}",
+            )
         ign_error = ignored_report_error(ign_path)
-        ignored_text = "" if ign_error else ign_path.read_text(encoding="utf-8", errors="ignore")
+        ignored_rows = [] if ign_error else ignored_sdc_rows(ign_path.read_text(encoding="utf-8", errors="ignore"))
         check(
             "constraints:not_ignored",
-            not ign_error and "No constraints were ignored." in ignored_text,
-            ign_error or "see reports/constraint_ignored.rpt",
+            not ign_error and not ignored_rows,
+            ign_error or f"ignored={' | '.join(ignored_rows)}",
         )
 
     map_path = case_dir / f"{QUARTUS_PROJECT}.map.rpt"
@@ -2362,9 +2591,30 @@ def quartus_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]
 # --- Result evaluation ------------------------------------------------------
 
 
-def read_checks(path: Path) -> list[tuple[str, str, str]]:
+def collect_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str] | None:
+    """LM_CHECK lines of a case from its reports (None when the tool wrote no check output).
+
+    Reading the reports has no side effect, so the original reports of a
+    negative case are judged by the same code before they are corrupted.
+    """
+    parsers = {"quartus": quartus_checks, "diamond": diamond_checks, "libero": libero_checks}
+    if target.tool in parsers:
+        return parsers[target.tool](target, case, case_dir)
+    tcl_path = case_dir / VIVADO_TCL_CHECKS
+    if not tcl_path.exists():
+        return None
+    lines = [line for line in tcl_path.read_text(encoding="utf-8", errors="ignore").splitlines() if line.startswith("LM_CHECK")]
+    # the log is complete only after Vivado exits, and the methodology
+    # report is parsed here: both are checked in Python, not in Tcl
+    lines += vivado_methodology_checks(case, case_dir, parse_check_lines(lines))
+    if case.no_warnings:
+        lines += vivado_log_checks(target, case, case_dir)
+    return lines
+
+
+def parse_check_lines(lines: list[str]) -> list[tuple[str, str, str]]:
     checks: list[tuple[str, str, str]] = []
-    for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+    for line in lines:
         parts = line.split(" ", 3)
         if len(parts) >= 3 and parts[0] == "LM_CHECK":
             checks.append((parts[1], parts[2], parts[3] if len(parts) > 3 else ""))
@@ -2372,24 +2622,13 @@ def read_checks(path: Path) -> list[tuple[str, str, str]]:
 
 
 def evaluate_checks(target: Target, case: SynthCase, case_dir: Path, ignore_expected: bool) -> tuple[str, str, list[dict[str, str]]]:
+    lines = collect_checks(target, case, case_dir)
+    if lines is None:
+        return "failed", f"structural check report missing: {VIVADO_TCL_CHECKS.as_posix()}", []
     checks_path = case_dir / CHECKS_FILE
-    parsers = {"quartus": quartus_checks, "diamond": diamond_checks, "libero": libero_checks}
-    if target.tool in parsers:
-        # these checks read the reports after the tool run
-        checks_path.parent.mkdir(parents=True, exist_ok=True)
-        checks_path.write_text("\n".join(parsers[target.tool](target, case, case_dir)) + "\n", encoding="utf-8")
-    if not checks_path.exists():
-        return "failed", f"structural check report missing: {CHECKS_FILE.as_posix()}", []
-    if target.tool == "vivado":
-        # the log is complete only after Vivado exits, and the methodology
-        # report is parsed here: both are checked in Python, not in Tcl
-        extra = vivado_methodology_checks(case, case_dir, read_checks(checks_path))
-        if case.no_warnings:
-            extra += vivado_log_checks(target, case, case_dir)
-        if extra:
-            with checks_path.open("a", encoding="utf-8") as fh:
-                fh.write("\n".join(extra) + "\n")
-    return judge_checks(case, target_keys(target), expected_check_names(case, target.tool), read_checks(checks_path), ignore_expected)
+    checks_path.parent.mkdir(parents=True, exist_ok=True)
+    checks_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return judge_checks(case, target_keys(target), expected_check_names(case, target.tool), parse_check_lines(lines), ignore_expected)
 
 
 def judge_checks(
@@ -2401,38 +2640,58 @@ def judge_checks(
 ) -> tuple[str, str, list[dict[str, str]]]:
     """Verdict of a case from its reported checks.
 
-    Every failing check must be either expected to fail (expect_failed_checks,
-    with its detail matching the evidence regex of the intended condition)
-    or listed as a permitted collateral failure (allow_failed_checks); any
-    other failure fails the case. An LM_ERROR, a missing check or an
-    expectation naming an unknown check also fails it.
+    The report must be complete (every expected check, each once). Every
+    failing check must be declared in expect_failed_checks, and its whole
+    detail must match the declared regex; any other failure fails the case.
+    An LM_ERROR (a check that could not be evaluated) fails the case, except
+    in a test_corrupt case, where exactly the checks that the corruption
+    invalidates must report the expected LM_ERROR and every other check is
+    judged as in a normal run.
     """
     details = [{"status": status, "name": name, "detail": detail} for status, name, detail in checks]
     if not checks:
         return "failed", "LM_ERROR: structural check report is empty", details
-    # an LM_ERROR means a check could not be evaluated: it fails the case,
-    # also a negative case that expects that check to fail
-    errors = sorted({detail for _, _, detail in checks if detail.startswith("LM_ERROR")})
-    if errors:
-        return "failed", "; ".join(errors), details
+    names = [name for _, name, _ in checks]
+    duplicates = sorted({name for name in names if names.count(name) > 1})
+    if duplicates:
+        return "failed", "LM_ERROR: structural check report lists checks twice: " + ", ".join(duplicates), details
     # a check that is not reported cannot be taken as passed
     reported = {name: (status, detail) for status, name, detail in checks}
     missing = [name for name in expected_names if name not in reported]
     if missing:
         return "failed", "LM_ERROR: structural check report is incomplete, missing: " + ", ".join(missing), details
-    failed = [name for status, name, _ in checks if status != "PASS"]
+
+    corrupt = bool(case.test_corrupt) and not ignore_expected
+    invalidated = case.invalidated_checks if corrupt else []
+    expected_error = case.expected_error
+    errors = [(name, detail) for _, name, detail in checks if detail.startswith("LM_ERROR")]
+    if corrupt:
+        unknown = [name for name in invalidated if name not in expected_names]
+        if unknown:
+            return "failed", "test_corrupt invalidates a check that this tool does not report: " + ", ".join(unknown), details
+        other = [f"{name} ({detail})" for name, detail in errors if name not in invalidated or expected_error not in detail]
+        if other:
+            return "failed", "negative case: unexpected errors besides the corruption: " + "; ".join(other), details
+        intact = [name for name in invalidated if reported[name][0] == "PASS" or expected_error not in reported[name][1]]
+        if intact:
+            return "failed", f"negative case: the corruption did not invalidate with '{expected_error}': " + ", ".join(
+                f"{name} ({reported[name][1]})" for name in intact
+            ), details
+    elif errors:
+        return "failed", "; ".join(sorted({detail for _, detail in errors})), details
+
+    failed = [name for status, name, _ in checks if status != "PASS" and name not in invalidated]
     if ignore_expected:
         if failed:
             return "failed", "failed checks: " + ", ".join(failed), details
         return "passed", f"{len(checks)} structural checks passed", details
 
     must_fail = case.expected_failures(keys)
-    may_fail = case.allowed_failures(keys)
     must_pass = case.expected_passes(keys)
-    unknown = [name for name in [*must_fail, *may_fail, *must_pass] if name not in expected_names]
+    unknown = [name for name in [*must_fail, *must_pass] if name not in expected_names]
     if unknown:
         return "failed", "case expectation names a check that this tool does not report: " + ", ".join(unknown), details
-    unexpected = [name for name in failed if name not in must_fail and name not in may_fail]
+    unexpected = [name for name in failed if name not in must_fail]
     if unexpected:
         return "failed", "unexpected failing checks: " + ", ".join(
             f"{name} ({reported[name][1]})" if reported[name][1] else name for name in unexpected
@@ -2443,20 +2702,69 @@ def judge_checks(
     no_evidence = [
         f"{name} (detail '{reported[name][1]}' does not match '{pattern}')"
         for name, pattern in must_fail.items()
-        if not re.search(pattern, reported[name][1])
+        if not re.fullmatch(pattern, reported[name][1])
     ]
     if no_evidence:
         return "failed", "expected failing checks lack the evidence of the intended condition: " + ", ".join(no_evidence), details
     not_passing = [name for name in must_pass if reported[name][0] != "PASS"]
     if not_passing:
         return "failed", "checks expected to pass did not: " + ", ".join(not_passing), details
+    message = f"{len(checks) - len(invalidated)} structural checks passed"
     if failed:
-        collateral = [name for name in failed if name in may_fail]
-        message = "failed as expected: " + ", ".join(name for name in failed if name in must_fail)
-        if collateral:
-            message += "; permitted collateral failures: " + ", ".join(collateral)
-        return "passed", message, details
-    return "passed", f"{len(checks)} structural checks passed", details
+        message = "failed as expected: " + ", ".join(failed)
+    if corrupt:
+        message = f"negative case: the corruption invalidated {', '.join(invalidated)} with '{expected_error}'; " + message
+    return "passed", message, details
+
+
+def tool_error_lines(case_dir: Path) -> list[str]:
+    """Distinct error lines of the tool logs of a case (whitespace runs as one space), in order of appearance."""
+    paths = [case_dir / "stdout.log", case_dir / "stderr.log"]
+    paths.extend(sorted(path for path in case_dir.glob("*.log") if path.name not in {"stdout.log", "stderr.log"}))
+    found: list[str] = []
+    for path in paths:
+        if not path.exists():
+            continue
+        for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            # Libero writes the same message with one space to its log and
+            # with two to stdout: compare lines with single spaces
+            line = " ".join(line.split())
+            if line.startswith(("#", "Download Error:")):
+                # Vivado echoes the sourced script; Libero logs failed update checks
+                continue
+            if re.match(r"(?:LM_ERROR|ERROR|Error|CRITICAL WARNING|Critical Warning)\b", line) and line not in found:
+                found.append(line)
+    return found
+
+
+def judge_tool_failure(case: SynthCase, case_dir: Path, returncode: int) -> tuple[str, str]:
+    """Verdict of a case that expects the vendor tool to fail (expect_tool_errors).
+
+    The tool must exit with a non-zero status (a signal always fails the
+    case); every declared error regex must match at least one error line of
+    the logs, and every error line must match one of them, so that an
+    unrelated fatal error fails the case.
+    """
+    if returncode == 0:
+        return "failed", "negative case: the vendor tool was expected to fail and succeeded"
+    if returncode < 0:
+        return "failed", f"vendor tool terminated by signal {signal_name(-returncode)}"
+    patterns = case.expected_tool_errors
+    lines = tool_error_lines(case_dir)
+    absent = [pattern for pattern in patterns if not any(re.fullmatch(pattern, line) for line in lines)]
+    if absent:
+        return "failed", "negative case: expected tool errors not reported: " + ", ".join(absent)
+    unrelated = [line for line in lines if not any(re.fullmatch(pattern, line) for pattern in patterns)]
+    if unrelated:
+        return "failed", "negative case: unrelated tool errors: " + " | ".join(line[:200] for line in unrelated)
+    return "passed", f"negative case: the tool failed with exactly the expected errors ({len(lines)} lines)"
+
+
+def signal_name(number: int) -> str:
+    try:
+        return signal.Signals(number).name
+    except ValueError:
+        return str(number)
 
 
 def corrupt_panel(lines: list[str], title: str, mode: str) -> list[str]:
@@ -2467,8 +2775,17 @@ def corrupt_panel(lines: list[str], title: str, mode: str) -> list[str]:
     untitled_panel drops the title row, invalid_border replaces the closing
     border with a line that only starts like one.
     """
-    start = next(index for index, line in enumerate(lines) if line.strip() == f"; {title} ;" or (
-        line.startswith(";") and line.rstrip().endswith(";") and line.strip()[1:-1].strip() == title))
+    start = next(
+        (
+            index
+            for index, line in enumerate(lines)
+            if line.strip() == f"; {title} ;"
+            or (line.startswith(";") and line.rstrip().endswith(";") and line.strip()[1:-1].strip() == title)
+        ),
+        None,
+    )
+    if start is None:
+        raise ValueError(f"the report has no panel '{title}' to corrupt")
     end = start + 1
     while end < len(lines) and lines[end].strip():
         end += 1
@@ -2489,16 +2806,37 @@ def netlist_error(path: Path, kind: str, top: str) -> str:
     return ""
 
 
-def smarttime_output_error(path: Path) -> str:
+def smarttime_output_error(path: Path, expected: list[str]) -> str:
+    """Empty when the SmartTime output reports every expected check (each per-command check and the listing)."""
     text, error = read_report(path, "SmartTime check output")
     if error:
         return error
-    if not re.search(r"^LM_CHECK (PASS|FAIL) constraints:listed ", text, flags=re.MULTILINE):
-        return f"LM_ERROR: SmartTime check output is incomplete: {path.name}"
+    reported = [name for _, name, _ in parse_check_lines(text.splitlines())]
+    missing = [name for name in expected if name not in reported]
+    if not expected or missing:
+        return f"LM_ERROR: SmartTime check output is incomplete: {path.name}" + (f": missing {', '.join(missing)}" if missing else "")
     return ""
 
 
-def original_report_error(case_dir: Path, report: str) -> str:
+def diamond_netlist_error(path: Path, top: str) -> str:
+    """Empty when the ldbanno netlist has the top module, closed, with registers below it."""
+    kind = "ldbanno netlist"
+    error = netlist_error(path, kind, top)
+    if error:
+        return error
+    text = path.read_text(encoding="utf-8", errors="ignore")
+    if not re.search(r"^\s*endmodule\b", text, flags=re.MULTILINE):
+        return f"LM_ERROR: {kind} is truncated (no endmodule): {path.name}"
+    try:
+        registers = diamond_registers(text, top)
+    except ValueError as exc:
+        return f"LM_ERROR: {kind}: {exc}: {path.name}"
+    if not registers:
+        return f"LM_ERROR: {kind} has no register below {top}: {path.name}"
+    return ""
+
+
+def original_report_error(case: SynthCase, case_dir: Path, report: str) -> str:
     """Completeness error of a report before a negative case corrupts it ("" when complete).
 
     Every report that a case may corrupt has its normal completeness check
@@ -2520,29 +2858,63 @@ def original_report_error(case_dir: Path, report: str) -> str:
     if name == "synthesis.log":
         return lse_log_error(path)
     if name == "netlist_map.vo":
-        return netlist_error(path, "ldbanno netlist", top)
+        return diamond_netlist_error(path, top)
     if name == "trace.twr":
         return trace_report_error(path)
     if name.endswith(".vm"):
         return netlist_error(path, "Synplify netlist", top)
     if name == "lm_smarttime_checks.txt":
-        return smarttime_output_error(path)
+        return smarttime_output_error(path, constraint_check_names(case, "libero"))
     return f"LM_ERROR: no completeness check for report {report}"
 
 
-def corrupt_report(case: SynthCase, case_dir: Path) -> str:
+def original_evaluation_error(target: Target, case: SynthCase, case_dir: Path) -> str:
+    """Error when the reports of a negative case are not complete before the corruption.
+
+    The original reports are read by the same checks and completeness
+    validators as in a normal run (netlist traversal, SmartTime per-command
+    checks, report panels), as if the case had no test_corrupt: every check
+    must be reported once and none may report an LM_ERROR, so that the
+    expected errors can only come from the corruption. A check may fail on
+    the original (a shift-register design fails no_shift_register, for
+    example); the corrupted run judges the checks the corruption leaves
+    intact. The original checks are kept in reports/lm_checks_original.txt.
+    """
+    original = dataclasses.replace(
+        case, options={key: value for key, value in case.options.items() if key not in {"test_corrupt", "expect_error"}}
+    )
+    lines = collect_checks(target, original, case_dir)
+    if lines is None:
+        return f"no structural check output: {VIVADO_TCL_CHECKS.as_posix()}"
+    path = case_dir / "reports" / "lm_checks_original.txt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    checks = parse_check_lines(lines)
+    names = [name for _, name, _ in checks]
+    missing = [name for name in expected_check_names(original, target.tool) if name not in names]
+    if missing:
+        return "check report is incomplete, missing: " + ", ".join(missing)
+    duplicates = sorted({name for name in names if names.count(name) > 1})
+    if duplicates:
+        return "check report lists checks twice: " + ", ".join(duplicates)
+    errors = sorted({detail for _, _, detail in checks if detail.startswith("LM_ERROR")})
+    return "; ".join(errors)
+
+
+def corrupt_report(target: Target, case: SynthCase, case_dir: Path) -> str:
     """Negative cases only: empty, truncate, delete or gut a report before the checks read it.
 
-    The original report must exist and pass its completeness check first, so
-    that the error the case expects comes from the corruption. Returns an
-    error message when it does not ("" otherwise).
+    The original reports must pass the normal evaluation and the report
+    must pass its own completeness check first, so that the error the case
+    expects comes from the corruption. Returns an error message when they
+    do not, or when the report cannot be corrupted as asked ("" otherwise).
     """
     spec = case.test_corrupt
     path = case_dir / spec["report"]
     mode = spec.get("mode")
-    error = original_report_error(case_dir, spec["report"])
+    error = original_evaluation_error(target, case, case_dir) or original_report_error(case, case_dir, spec["report"])
     if error:
-        return f"test_corrupt: the original report is not complete: {error}"
+        return f"test_corrupt: the original reports are not complete and correct: {error}"
     if mode == "empty":
         path.write_text("", encoding="utf-8")
     elif mode == "delete":
@@ -2552,42 +2924,13 @@ def corrupt_report(case: SynthCase, case_dir: Path) -> str:
         path.write_text("".join(lines[: int(spec.get("keep_lines", len(lines) // 2))]), encoding="utf-8")
     elif mode in {"empty_panel", "header_only_panel", "unclosed_panel", "untitled_panel", "invalid_border"}:
         lines = path.read_text(encoding="utf-8", errors="ignore").splitlines(keepends=True)
-        path.write_text("".join(corrupt_panel(lines, spec["panel"], mode)), encoding="utf-8")
+        try:
+            path.write_text("".join(corrupt_panel(lines, spec["panel"], mode)), encoding="utf-8")
+        except ValueError as exc:
+            return f"test_corrupt: {exc}: {spec['report']}"
     else:
         raise ValueError(f"Case {case.name}: unknown test_corrupt mode {mode!r}")
     return ""
-
-
-def apply_expected_error(case: SynthCase, result: dict[str, Any], ignore_expected: bool) -> dict[str, Any]:
-    """A case with expect_error passes only if it failed with that error and no other.
-
-    When the checks failed with LM_ERROR details, every distinct LM_ERROR
-    must contain the expected text; an unrelated completeness error fails
-    the case. A tool failure (no checks) must report the expected text.
-    """
-    expected = case.expected_error
-    if not expected or ignore_expected:
-        return result
-    errors = sorted({check["detail"] for check in result.get("checks", []) if check["detail"].startswith("LM_ERROR")})
-    if result["status"] != "failed":
-        ok = False
-    elif errors:
-        ok = all(expected in error for error in errors)
-    else:
-        ok = expected in result["message"] and not result["message"].startswith("test_corrupt:")
-    if ok:
-        result.update(status="passed", message="negative case: failed as expected: " + result["message"])
-    else:
-        result.update(status="failed", message=f"negative case: expected only the error '{expected}' ({result['status']}: {result['message']})")
-    return result
-
-
-def run_one(
-    target: Target, case: SynthCase, out_root: Path, sources: list[Path], dry_run: bool, ignore_expected: bool, lock_dir: Path
-) -> dict[str, Any]:
-    if dry_run:
-        return run_case(target, case, out_root, sources, dry_run, ignore_expected, lock_dir)
-    return apply_expected_error(case, run_case(target, case, out_root, sources, dry_run, ignore_expected, lock_dir), ignore_expected)
 
 
 def run_case(
@@ -2651,10 +2994,18 @@ def run_case(
         result.update(status="error", error=str(exc), message=str(exc))
         return result
 
+    exclusive = target.tool == "diamond" or target.options.get("exclusive", False)
+    if exclusive and os.name == "nt":
+        message = f"{target.tool} runs one case at a time under a host lock, which is supported on POSIX hosts only"
+        result.update(status="error", error=message, message=message)
+        return result
+
     for command in commands:
         executable = resolve_executable(command[0], env)
         if executable is None:
-            message = f"Tool executable not found: {command[0]}"
+            message = f"Tool executable not found: {command[0]}" + (
+                "" if Path(command[0]).is_absolute() or env.get("PATH") else " (the target environment has no PATH: give an absolute path)"
+            )
             result.update(status="skipped", error=message, message=message)
             return result
         command[0] = executable
@@ -2663,10 +3014,9 @@ def run_case(
     # single-seat tools (Diamond) run one case at a time on this host, also
     # across runner processes; the lock is held until every vendor process
     # of the case has exited
-    exclusive = target.tool == "diamond" or target.options.get("exclusive", False)
     lock: Any = HostLock(target.tool, lock_dir) if exclusive else contextlib.nullcontext()
     with lock:
-        keep_fds = (lock.fileno(),) if exclusive and os.name != "nt" else ()
+        keep_fds = (lock.fileno(),) if exclusive else ()
         for attempt in range(1, ATTEMPTS + 1):
             with (case_dir / "stdout.log").open("w", encoding="utf-8") as stdout, (case_dir / "stderr.log").open("w", encoding="utf-8") as stderr:
                 for command in commands:
@@ -2681,19 +3031,28 @@ def run_case(
     result["seconds"] = round(time.monotonic() - started, 3)
     result["tool_version"] = tool_version(target, case_dir)
 
+    if result["returncode"] is not None and result["returncode"] < 0:
+        # killed by a signal (a crash of the vendor tool, for example): the
+        # case fails whatever it expects
+        message = first_failure_message(case_dir)
+        result.update(
+            status="failed",
+            message=f"vendor tool terminated by signal {signal_name(-result['returncode'])}" + (f": {message}" if message else ""),
+        )
+        return result
+    if case.expected_tool_errors and not ignore_expected:
+        status, message = judge_tool_failure(case, case_dir, result["returncode"])
+        result.update(status=status, message=message)
+        return result
     if result["returncode"] != 0:
         message = first_failure_message(case_dir)
-        if result["returncode"] < 0:
-            # killed by a signal (a crash of the vendor tool, for example)
-            signame = signal.Signals(-result["returncode"]).name if -result["returncode"] in signal.valid_signals() else str(-result["returncode"])
-            message = f"vendor tool terminated by signal {signame}" + (f": {message}" if message else "")
         result.update(status="failed", message=message or f"vendor tool exited with status {result['returncode']}")
         return result
 
     # report files are corrupted here; "netlist" and "exceptions_ignored" are
     # handled inside the Vivado script
-    if case.test_corrupt and case.test_corrupt.get("report") not in {"netlist", "exceptions_ignored"}:
-        error = corrupt_report(case, case_dir)
+    if case.test_corrupt and case.test_corrupt.get("report") not in VIVADO_TCL_CORRUPTIONS:
+        error = corrupt_report(target, case, case_dir)
         if error:
             result.update(status="failed", message=error)
             return result
@@ -2898,7 +3257,7 @@ def main() -> int:
                 if case.options.get("tools") and not set(target_keys(target)).intersection(case.options["tools"]):
                     continue
                 print(f"[{target.name}] {case.name}")
-                result = run_one(
+                result = run_case(
                     target, case, out_root, sources, dry_run=args.dry_run, ignore_expected=args.ignore_expected_failures, lock_dir=lock_dir
                 )
                 print(f"  -> {result['status']} {result['message']}")
