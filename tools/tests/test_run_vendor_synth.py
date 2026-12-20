@@ -868,6 +868,210 @@ RUNNER_CHILD = textwrap.dedent(
 STUBBORN = 'sh -c "trap \\"\\" TERM; sleep 60 & wait; sleep 60" & echo $! > "$0"; wait'
 
 
+TRACE_PART = """\
+--------------------------------------------------------------------------------
+Lattice TRACE Report - {part}, Version Diamond (64-bit) 3.14.0.75.2
+
+Report Information
+------------------
+Command line:    trce -v 10 -gt -sethld -sp 6 -sphld m -o top_impl1.twr top_impl1.ncd top_impl1.prf
+Report level:    verbose report, limited to 10 items per preference
+--------------------------------------------------------------------------------
+
+{globals}--------------------------------------------------------------------------------
+
+================================================================================
+Preference: FREQUENCY PORT "clk_b_i" 136.986301 MHz ;
+            2 items scored, 0 timing errors detected.
+--------------------------------------------------------------------------------
+
+
+Passed: The following path meets requirements by 5.000ns
+
+ Logical Details:  Cell type  Pin type       Cell/ASIC name  (clock net +/-)
+
+   Source:         FF         Q              inst_dut/s_r_lmcdc_rst_i0  (from clk_b_i_c +)
+   Destination:    FF         Data in        inst_dut/s_r_lmcdc_rst_i1  (to clk_b_i_c +)
+
+
+Passed: The following path meets requirements by 4.000ns
+
+ Logical Details:  Cell type  Pin type       Cell/ASIC name  (clock net +/-)
+
+   Source:         FF         Q              inst_dut/s_p_lmcdc_rst_i0  (from clk_b_i_c +)
+   Destination:    FF         Data in        inst_dut/s_p_lmcdc_rst_i1  (to clk_b_i_c +)
+
+Report Summary
+--------------
+----------------------------------------------------------------------------
+Preference                              |   Constraint|       Actual|Levels
+----------------------------------------------------------------------------
+FREQUENCY PORT "clk_b_i" 136.986301 MHz |             |             |
+;                                       |  136.986 MHz|  200.000 MHz|   0
+----------------------------------------------------------------------------
+
+
+All preferences were met.
+
+
+Clock Domains Analysis
+------------------------
+
+Found 2 clocks:
+
+Clock Domain: clk_b_i_c   Source: clk_b_i.PAD   Loads: 4
+   Covered under: FREQUENCY PORT "clk_b_i" 136.986301 MHz ;
+
+   Data transfers from:
+   Clock Domain: clk_a_i_c   Source: clk_a_i.PAD
+      {transfer}
+
+Clock Domain: clk_a_i_c   Source: clk_a_i.PAD   Loads: 1
+   No transfer within this clock domain is found
+
+
+Timing summary ({part}):
+---------------
+
+Timing errors: 0  Score: 0
+Cumulative negative slack: 0
+
+Constraints cover 2 paths, 2 nets, and 4 connections (50.00% coverage)
+
+"""
+TRACE_END = """\
+
+
+Timing summary (Setup and Hold):
+---------------
+
+Timing errors: 0 (setup), 0 (hold)
+Score: 0 (setup), 0 (hold)
+Cumulative negative slack: 0 (0+0)
+--------------------------------------------------------------------------------
+
+--------------------------------------------------------------------------------
+
+"""
+UNRELATED = "Not reported because source and destination domains are unrelated."
+
+
+def trace_report(globals_: str = "BLOCK ASYNCPATHS\nBLOCK RESETPATHS\n", transfer: str = UNRELATED) -> str:
+    """A complete TRACE report (setup and hold) of the Diamond reset fixture, with the given global preferences and clock transfer."""
+    parts = "".join(TRACE_PART.format(part=part, globals=globals_, transfer=transfer) for part in ("Setup", "Hold"))
+    return "Setup and Hold Report\n\n" + parts + TRACE_END
+
+
+class TraceReportTest(unittest.TestCase):
+    """TRACE completeness and the positive evidence of untimed paths."""
+
+    def checks(self, text: str) -> dict[str, str]:
+        """The timing checks of diamond_rst_default on a TRACE report."""
+        with tempfile.TemporaryDirectory() as tmp:
+            case_dir = Path(tmp)
+            (case_dir / "reports").mkdir()
+            (case_dir / "reports" / "trace.twr").write_text(text)
+            lines = rv.diamond_checks(DIAMOND_LSE, CASES["diamond_rst_default"], case_dir)
+        return {name: f"{status} {detail}" for status, name, detail in parse(lines) if name.startswith("timing:")}
+
+    def test_complete_report_accepted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "trace.twr"
+            path.write_text(trace_report())
+            self.assertEqual(rv.trace_report_error(path), "")
+
+    def test_every_truncation_rejected(self) -> None:
+        lines = trace_report().splitlines(keepends=True)
+        last_rule = max(index for index, line in enumerate(lines) if line.startswith("-----"))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "trace.twr"
+            for keep in range(1, last_rule + 1):
+                path.write_text("".join(lines[:keep]))
+                with self.subTest(keep=keep):
+                    self.assertRegex(rv.trace_report_error(path), "^LM_ERROR: TRACE report is (truncated|not recognized)")
+            # a preference header without its items-scored line
+            path.write_text(trace_report().replace("            2 items scored, 0 timing errors detected.\n", "", 1))
+            self.assertIn("has no items scored", rv.trace_report_error(path))
+
+    def test_untimed_paths_need_positive_evidence(self) -> None:
+        checks = self.checks(trace_report())
+        self.assertEqual(checks["timing:untimed:pad_to_rst"], "PASS timed_paths=0 evidence=asyncpaths global preference BLOCK ASYNCPATHS")
+        self.assertEqual(
+            checks["timing:untimed:clk_a_to_rst"], "PASS timed_paths=0 evidence=unrelated transfer clk_a_i->clk_b_i not reported, unrelated clocks"
+        )
+        self.assertTrue(checks["timing:timed:rst_stages"].startswith("PASS timed_paths=1"))
+        # the paths are absent in both reports below, but the reason is not stated
+        checks = self.checks(trace_report(globals_="BLOCK RESETPATHS\n", transfer="Covered under: FREQUENCY PORT \"clk_b_i\" 136.986301 MHz ;   Transfers: 0"))
+        self.assertEqual(
+            checks["timing:untimed:pad_to_rst"], "FAIL timed_paths=0 evidence=none expected=asyncpaths (global preference BLOCK ASYNCPATHS not found)"
+        )
+        self.assertTrue(checks["timing:untimed:clk_a_to_rst"].startswith("FAIL timed_paths=0 evidence=none expected=unrelated"))
+
+    def test_truncated_report_fails_every_timing_check(self) -> None:
+        """A report cut before the clock-domain analysis and the hold part proves nothing about absent paths."""
+        text = trace_report()
+        checks = self.checks(text[: text.index("Report Summary")])
+        self.assertEqual(len(checks), 6)
+        for name, detail in checks.items():
+            with self.subTest(name=name):
+                self.assertRegex(detail, "^FAIL LM_ERROR: TRACE report is truncated")
+
+    def test_untimed_reason_required(self) -> None:
+        spec = {"label": "x", "from": "a", "to": "b"}
+        for bad in ({}, {"because": "absent"}, {"because": "unrelated"}, {"because": "blocked", "clocks": ["a", "b"]}, {"because": "unrelated", "clocks": ["a"]}):
+            with self.subTest(spec=bad), self.assertRaisesRegex(ValueError, "timing_untimed"):
+                rv.validate_expectations("x", {"timing_untimed": [{**spec, **bad}]})
+        rv.validate_expectations("x", {"timing_untimed": [{**spec, "because": "unrelated", "clocks": ["a", "b"]}]})
+
+
+class QuartusSdcTest(unittest.TestCase):
+    """The project SDC (fitter, metastability report) holds what the constraint check applies."""
+
+    def sdc(self, case_name: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "top.sdc"
+            rv.write_quartus_sdc(path, CASES[case_name])
+            return path.read_text().splitlines()
+
+    def test_clock_groups_only_on_request(self) -> None:
+        for name in ("cdc_fixture_constraints", "ccd_sync_bus_8", "clock_mux_2"):
+            with self.subTest(case=name):
+                lines = self.sdc(name)
+                self.assertFalse([line for line in lines if line.startswith("set_clock_groups")])
+                self.assertEqual(len([line for line in lines if line.startswith("create_clock")]), 2)
+        for name in ("neg_cdc_fixture_clock_groups", "ccd_sync_bus_8_clock_groups"):
+            with self.subTest(case=name):
+                self.assertEqual(len([line for line in self.sdc(name) if line.startswith("set_clock_groups -asynchronous")]), 1)
+
+    def test_project_sdc_matches_constraint_check(self) -> None:
+        for name in ("cdc_fixture_constraints", "neg_cdc_fixture_clock_groups", "clock_mux_2"):
+            with self.subTest(case=name):
+                case = CASES[name]
+                expected = rv.constraint_clocks(case) + [command for _, command, _ in rv.case_constraints(case, "quartus")]
+                self.assertEqual(self.sdc(name)[1:], expected)
+
+
+class LockDirectoryTest(unittest.TestCase):
+    def test_lock_dir_must_be_absolute(self) -> None:
+        self.assertEqual(rv.configured_lock_dir({}), rv.DEFAULT_LOCK_DIR)
+        self.assertEqual(rv.configured_lock_dir({"lock_dir": "/var/lock/lm"}), Path("/var/lock/lm"))
+        self.assertTrue(rv.configured_lock_dir({"lock_dir": "~/locks"}).is_absolute())
+        for value in ("locks", "./locks", "../locks", "", 3):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "lock_dir"):
+                rv.configured_lock_dir({"lock_dir": value})
+
+    def test_runner_rejects_relative_lock_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "local.toml"
+            config.write_text('[run]\nlock_dir = "locks"\n')
+            result = subprocess.run(
+                [sys.executable, str(rv.Path(rv.__file__)), "--config", str(config), "--list"],
+                capture_output=True, text=True, check=False,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("lock_dir must be an absolute path", result.stderr)
+
+
 @unittest.skipIf(os.name == "nt", "process groups and flock are POSIX")
 class LockAndTerminationTest(unittest.TestCase):
     def start_runner(self, tmp: Path, script: str = 'sleep 60 & echo $! > "$0"; wait', grace: float = 20.0) -> tuple[subprocess.Popen, Path]:

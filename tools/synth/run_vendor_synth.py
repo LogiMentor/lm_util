@@ -292,6 +292,18 @@ def validate_expectations(name: str, options: dict[str, Any]) -> None:
             )
         if corrupt is not None or options.get("expect_failed_checks"):
             raise ValueError(f"Case {name}: expect_tool_errors excludes test_corrupt and expect_failed_checks")
+    for spec in options.get("timing_untimed", []):
+        reason = spec.get("because")
+        if reason not in UNTIMED_REASONS:
+            raise ValueError(
+                f"Case {name}: timing_untimed '{spec.get('label')}' needs 'because', the reason TRACE leaves the path "
+                f"untimed ({', '.join(sorted(UNTIMED_REASONS))}), so that the report must prove it"
+            )
+        clocks = spec.get("clocks")
+        if (reason == "unrelated") != (clocks is not None) or (
+            clocks is not None and (not isinstance(clocks, list) or len(clocks) != 2 or not all(isinstance(item, str) for item in clocks))
+        ):
+            raise ValueError(f"Case {name}: timing_untimed '{spec.get('label')}': 'clocks' = [source port, destination port] goes with because = 'unrelated' only")
     for option in ("expect_failed_checks", "expect_passed_checks"):
         table = options.get(option, {})
         if not isinstance(table, dict):
@@ -993,16 +1005,19 @@ def write_vivado_script(path: Path, target: Target, case: SynthCase, top: str, s
 
 
 def write_quartus_sdc(path: Path, case: SynthCase) -> None:
-    clocks: dict[str, float] = dict(case.options.get("clocks", {}))
-    lines = ["# SPDX-License-Identifier: Apache-2.0"]
-    names: list[str] = []
-    for port, period in clocks.items():
-        name = "clk_" + re.sub(r"[^A-Za-z0-9]+", "_", port).strip("_")
-        names.append(name)
-        lines.append(f"create_clock -name {name} -period {float(period):.3f} [get_ports {sdc_port(port)}]")
-    if len(names) > 1:
-        groups = " ".join(f"-group [get_clocks {name}]" for name in names)
-        lines.append(f"set_clock_groups -asynchronous {groups}")
+    """Project SDC of a Quartus case: the fitter and the metastability report read it.
+
+    It holds exactly what the constraint check applies, as a consumer SDC
+    would: the clock definitions (grouped as asynchronous only when the
+    case sets constraint_clock_groups) and the constraint commands of the
+    case. The fitter, the metastability report and the constraint
+    evaluation therefore see the same timing.
+    """
+    lines = [
+        "# SPDX-License-Identifier: Apache-2.0",
+        *constraint_clocks(case),
+        *[command for _, command, _ in case_constraints(case, "quartus")],
+    ]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -1394,18 +1409,113 @@ def netlist_name_matches(name: str, signals: list[str]) -> bool:
 TRACE_PREFERENCE = re.compile(r"^Preference: (.*?) ;\n\s+(\d+) items? scored", flags=re.MULTILINE)
 
 
+TRACE_SETUP_TITLE = "Lattice TRACE Report - Setup, Version"
+TRACE_HOLD_TITLE = "Lattice TRACE Report - Hold, Version"
+# the end of a complete TRACE report: the setup-and-hold summary and two rules
+TRACE_END = re.compile(
+    r"^Timing summary \(Setup and Hold\):\n-+\n\s*"
+    r"Timing errors: \d+ \(setup\), \d+ \(hold\)\n"
+    r"Score: \d+ \(setup\), \d+ \(hold\)\n"
+    r"Cumulative negative slack: \d+ \(\d+\+\d+\)\n"
+    r"-{20,}\n\s*-{20,}\s*\Z",
+    flags=re.MULTILINE,
+)
+TRACE_UNRELATED = "Not reported because source and destination domains are unrelated."
+
+
 def trace_report_error(path: Path) -> str:
-    """Empty when a TRACE report has a complete setup and hold analysis."""
+    """Empty when a TRACE report is complete.
+
+    A complete report has the setup part and the hold part, each with its
+    preference sections, report summary, clock-domain analysis and timing
+    summary; every preference section states its items scored, both parts
+    list the same preferences, and the report ends with the setup-and-hold
+    summary (TRACE_END). An absent path can only prove something in such a
+    report.
+    """
     kind = "TRACE report"
     text, error = read_report(path, kind)
     if error:
         return error
-    if "Lattice TRACE Report - Setup, Version" not in text:
+    if TRACE_SETUP_TITLE not in text:
         return f"LM_ERROR: {kind} is not recognized: {path.name}"
-    for heading in ("Timing summary (Setup):", "Timing summary (Hold):", "Timing summary (Setup and Hold):"):
-        if heading not in text:
-            return f"LM_ERROR: {kind} is truncated: {path.name}: no '{heading}'"
+    if TRACE_HOLD_TITLE not in text:
+        return f"LM_ERROR: {kind} is truncated: {path.name}: no hold analysis"
+    setup, _, hold = text.partition(TRACE_HOLD_TITLE)
+    for part, name, summary in ((setup, "setup", "Timing summary (Setup):"), (hold, "hold", "Timing summary (Hold):")):
+        for heading in ("Report Summary", "Clock Domains Analysis", summary):
+            if not re.search(rf"^{re.escape(heading)}\s*$", part, flags=re.MULTILINE):
+                return f"LM_ERROR: {kind} is truncated: {path.name}: no '{heading}' in the {name} analysis"
+        if not re.search(rf"^{re.escape(summary)}\n-+\n\s*Timing errors: \d+", part, flags=re.MULTILINE):
+            return f"LM_ERROR: {kind} is truncated: {path.name}: incomplete '{summary}'"
+        headers = len(re.findall(r"^Preference: ", part, flags=re.MULTILINE))
+        if headers != len(TRACE_PREFERENCE.findall(part)):
+            return f"LM_ERROR: {kind} is truncated: {path.name}: a preference section of the {name} analysis has no items scored"
+    if [match.group(1) for match in TRACE_PREFERENCE.finditer(setup)] != [match.group(1) for match in TRACE_PREFERENCE.finditer(hold)]:
+        return f"LM_ERROR: {kind} is truncated: {path.name}: the setup and hold analyses list different preferences"
+    if not TRACE_END.search(text):
+        return f"LM_ERROR: {kind} is truncated: {path.name}: no complete 'Timing summary (Setup and Hold):' at the end"
     return ""
+
+
+UNTIMED_REASONS = {
+    # the path starts at a pad and BLOCK ASYNCPATHS is in force
+    "asyncpaths": "BLOCK ASYNCPATHS in force",
+    # the clock-domain analysis does not report the transfer between the two clocks
+    "unrelated": "unrelated clocks",
+    # a BLOCK preference lists the path as blocked
+    "blocked": "blocked by a BLOCK preference",
+}
+
+
+def trace_untimed_evidence(text: str, sections: list[tuple[str, int, str]], spec: dict[str, Any]) -> str:
+    """Positive evidence that TRACE leaves a path untimed, for the reason the spec declares.
+
+    Returns "evidence=<reason> ..." when the complete report states the
+    reason, otherwise "evidence=none expected=<reason> ...". The absence of
+    the path from the timed sections alone proves nothing.
+    """
+    reason = spec.get("because")
+    if reason == "asyncpaths":
+        found = "BLOCK ASYNCPATHS" in trace_global_preferences(text)
+        detail = "global preference BLOCK ASYNCPATHS"
+    elif reason == "unrelated":
+        source, destination = spec["clocks"]
+        found = trace_unrelated_transfer(text, source, destination)
+        detail = f"transfer {source}->{destination} not reported, unrelated clocks"
+    elif reason == "blocked":
+        blocked = [
+            f"{src}->{dst}"
+            for pref, _, section in sections
+            if pref.upper().startswith("BLOCK")
+            for src, dst in trace_items(section)
+            if fnmatch.fnmatchcase(src, spec["from"]) and fnmatch.fnmatchcase(dst, spec["to"])
+        ]
+        found = bool(blocked)
+        detail = f"blocked_paths={len(blocked)}" + (f" first={blocked[0]}" if blocked else "")
+    else:
+        return f"evidence=none expected={reason}: LM_ERROR: unknown reason"
+    return f"evidence={reason} {detail}" if found else f"evidence=none expected={reason} ({detail} not found)"
+
+
+def trace_global_preferences(text: str) -> list[str]:
+    """Global preferences in force (BLOCK ASYNCPATHS, ...), listed after the report information of the setup part."""
+    match = re.search(r"^Report level:[^\n]*\n-+\n(.*?)^-+\n", text, flags=re.MULTILINE | re.DOTALL)
+    return [" ".join(line.split()) for line in match.group(1).splitlines() if line.strip()] if match else []
+
+
+def trace_unrelated_transfer(text: str, source_port: str, destination_port: str) -> bool:
+    """True when the setup clock-domain analysis reports the transfer between two clock ports as not reported because the clocks are unrelated."""
+    setup = text.partition(TRACE_HOLD_TITLE)[0]
+    analysis = setup.partition("\nClock Domains Analysis")[2].partition("\nTiming summary (Setup):")[0]
+    # one top-level block per destination clock domain, its sources indented below
+    for block in re.split(r"\n(?=Clock Domain: )", analysis):
+        if not re.match(rf"Clock Domain: \S+\s+Source: {re.escape(destination_port)}\.PAD\b", block):
+            continue
+        for entry in re.split(r"\n(?=\s+Clock Domain: )", block)[1:]:
+            if re.match(rf"\s+Clock Domain: \S+\s+Source: {re.escape(source_port)}\.PAD\b", entry) and TRACE_UNRELATED in entry:
+                return True
+    return False
 
 
 def lpf_tokens(command: str) -> list[str]:
@@ -1518,7 +1628,8 @@ def diamond_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]
     if constraints or case.timing_paths or case.preference_checks:
         twr_path = case_dir / "reports" / "trace.twr"
         twr_error = trace_report_error(twr_path)
-        sections = [] if twr_error else trace_sections(twr_path.read_text(encoding="utf-8", errors="ignore"))
+        twr_text = "" if twr_error else twr_path.read_text(encoding="utf-8", errors="ignore")
+        sections = trace_sections(twr_text)
         for label, command, _ in constraints:
             match = [scored for pref, scored, _ in sections if lpf_tokens(pref) == lpf_tokens(command)]
             if twr_error or map_error:
@@ -1566,12 +1677,34 @@ def diamond_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]
                 check(name, False, f"LM_ERROR: TRACE report lists fewer paths than scored for '{incomplete[0]}'")
                 continue
             hits = [f"{src}->{dst}" for src, dst in items if fnmatch.fnmatchcase(src, spec["from"]) and fnmatch.fnmatchcase(dst, spec["to"])]
-            ok = not hits if kind == "untimed" else bool(hits)
-            check(name, ok, f"timed_paths={len(hits)}" + (f" first={hits[0]}" if hits else ""))
+            if kind == "timed" or hits:
+                ok = not hits if kind == "untimed" else bool(hits)
+                check(name, ok, f"timed_paths={len(hits)}" + (f" first={hits[0]}" if hits else ""))
+                continue
+            # an untimed path needs positive evidence of why TRACE does not time it
+            evidence = trace_untimed_evidence(twr_text, sections, spec)
+            check(name, not evidence.startswith("evidence=none"), f"timed_paths=0 {evidence}")
     return lines
 
 
 DEFAULT_LOCK_DIR = Path("/tmp") if os.name != "nt" else Path(tempfile.gettempdir())
+
+
+def configured_lock_dir(run_cfg: dict[str, Any]) -> Path:
+    """The host-wide lock directory: [run] lock_dir (absolute after ~ expansion) or DEFAULT_LOCK_DIR.
+
+    A relative directory would resolve against the working directory of
+    each runner, so two runners could hold different locks at once.
+    """
+    value = run_cfg.get("lock_dir")
+    if value is None:
+        return DEFAULT_LOCK_DIR
+    if not isinstance(value, str) or not value:
+        raise ValueError("[run] lock_dir must be a non-empty path")
+    path = Path(os.path.expanduser(value))
+    if not path.is_absolute():
+        raise ValueError(f"[run] lock_dir must be an absolute path (every runner on the host must use the same lock): {value}")
+    return path
 
 
 class HostLock:
@@ -3284,6 +3417,10 @@ def main() -> int:
     args = parse_args()
     cases_data = load_toml(rel_to_repo(args.cases))
     config = load_toml(rel_to_repo(args.config))
+    try:
+        lock_dir = configured_lock_dir(config.get("run", {}))
+    except ValueError as exc:
+        raise SystemExit(f"error: {exc}") from None
     targets = load_targets(config)
     cases = load_cases(cases_data)
     ALLOWED_WARNINGS.update({key: list(value) for key, value in cases_data.get("allowed_warnings", {}).items()})
@@ -3319,7 +3456,6 @@ def main() -> int:
 
     run_cfg = config.get("run", {})
     out_root = campaign_directory(rel_to_repo(args.out or run_cfg.get("output_dir", "vendor_synth_out")))
-    lock_dir = Path(os.path.expanduser(run_cfg["lock_dir"])) if run_cfg.get("lock_dir") else DEFAULT_LOCK_DIR
     sources = source_files(cases_data)
     install_signal_handlers()
 

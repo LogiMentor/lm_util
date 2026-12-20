@@ -180,8 +180,10 @@ no_warnings = ["src/lm_util_lfsr.vhd"]
 #   Quartus: chain:<label>:count and chain:<label>:synchronizer (registers
 #            listed by report_metastability, identified as User Specified),
 #            no_shift_register (no SHIFT_TAPS in Analysis & Synthesis)
-# clocks gives the Quartus SDC clocks; several clocks are declared
-# asynchronous to each other for the synchronizer checks.
+# clocks gives the clocks of the case. The Quartus project SDC (fitter and
+# metastability report) holds the same clocks and constraint commands as
+# the constraint check, grouped as asynchronous only when
+# constraint_clock_groups = true.
 # constraints lists the published constraint examples to load ("file.vhd" for
 # a module header, "file.md#name" for a marked guide block). They are applied
 # on a timing netlist that defines only the case clocks, without clock groups
@@ -452,8 +454,11 @@ expect_passed_checks = { vivado = ["constraint:lm_util_ccd_sync_bus:1:objects", 
 # register. The cases record which paths TRACE scores: the assertion paths
 # into the _lmcdc_rst stages must stay untimed without a LogiMentor
 # preference, while the stage-to-stage paths and the recovery paths from
-# the last stage must stay timed. lpf_lines repeat the preferences that
-# Diamond writes in the LPF of every new project.
+# the last stage must stay timed.
+# Each timing_untimed path declares in "because" why TRACE leaves it
+# untimed (asyncpaths, unrelated with clocks = [source, destination], or
+# blocked); the report must state that reason. lpf_lines repeat the
+# preferences that Diamond writes in the LPF of every new project.
 
 [[cases]]
 name = "diamond_rst_default"
@@ -475,8 +480,8 @@ ports = [
 clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
 lpf_lines = ["BLOCK RESETPATHS;", "BLOCK ASYNCPATHS;"]
 timing_untimed = [
-  { label = "pad_to_rst", from = "arst_n_i", to = "*_lmcdc_rst*" },
-  { label = "clk_a_to_rst", from = "*s_a_q*", to = "*_lmcdc_rst*" },
+  { label = "pad_to_rst", from = "arst_n_i", to = "*_lmcdc_rst*", because = "asyncpaths" },
+  { label = "clk_a_to_rst", from = "*s_a_q*", to = "*_lmcdc_rst*", because = "unrelated", clocks = ["clk_a_i", "clk_b_i"] },
 ]
 timing_timed = [
   { label = "rst_stages", from = "*s_r_lmcdc_rst*", to = "*s_r_lmcdc_rst*" },
@@ -506,8 +511,8 @@ clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
 diamond_strategy = { map_infer_gsr = false, lse_force_gsr = "No" }
 lpf_lines = ["BLOCK RESETPATHS;", "BLOCK ASYNCPATHS;"]
 timing_untimed = [
-  { label = "pad_to_rst", from = "arst_n_i", to = "*_lmcdc_rst*" },
-  { label = "clk_a_to_rst", from = "*s_a_q*", to = "*_lmcdc_rst*" },
+  { label = "pad_to_rst", from = "arst_n_i", to = "*_lmcdc_rst*", because = "asyncpaths" },
+  { label = "clk_a_to_rst", from = "*s_a_q*", to = "*_lmcdc_rst*", because = "unrelated", clocks = ["clk_a_i", "clk_b_i"] },
 ]
 timing_timed = [
   { label = "rst_stages", from = "*s_r_lmcdc_rst*", to = "*s_r_lmcdc_rst*" },
@@ -536,8 +541,8 @@ ports = [
 clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
 diamond_strategy = { map_infer_gsr = false, lse_force_gsr = "No" }
 timing_untimed = [
-  { label = "pad_to_rst", from = "arst_n_i", to = "*_lmcdc_rst*" },
-  { label = "clk_a_to_rst", from = "*s_a_q*", to = "*_lmcdc_rst*" },
+  { label = "pad_to_rst", from = "arst_n_i", to = "*_lmcdc_rst*", because = "asyncpaths" },
+  { label = "clk_a_to_rst", from = "*s_a_q*", to = "*_lmcdc_rst*", because = "unrelated", clocks = ["clk_a_i", "clk_b_i"] },
 ]
 timing_timed = [
   { label = "rst_stages", from = "*s_r_lmcdc_rst*", to = "*s_r_lmcdc_rst*" },
@@ -572,8 +577,8 @@ clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
 diamond_strategy = { map_infer_gsr = false, lse_force_gsr = "No" }
 lpf_lines = ["BLOCK RESETPATHS;", "BLOCK ASYNCPATHS;", "CLKSKEWDIFF CLKPORT \"clk_a_i\" CLKPORT \"clk_b_i\" 0.000000 ns;"]
 timing_untimed = [
-  { label = "pad_to_rst", from = "arst_n_i", to = "*_lmcdc_rst*" },
-  { label = "clk_a_to_rst", from = "*s_a_q*", to = "*_lmcdc_rst*" },
+  { label = "pad_to_rst", from = "arst_n_i", to = "*_lmcdc_rst*", because = "asyncpaths" },
+  { label = "clk_a_to_rst", from = "*s_a_q*", to = "*_lmcdc_rst*", because = "unrelated", clocks = ["clk_a_i", "clk_b_i"] },
 ]
 timing_timed = [
   { label = "rst_stages", from = "*s_r_lmcdc_rst*", to = "*s_r_lmcdc_rst*" },
@@ -610,8 +615,8 @@ clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
 diamond_strategy = { map_infer_gsr = false, lse_force_gsr = "No" }
 lpf_lines = ["BLOCK RESETPATHS;", "BLOCK ASYNCPATHS;", "CLKSKEWDIFF CLKPORT \"clk_a_i\" CLKPORT \"clk_b_i\" 0.000000 ns;", "BLOCK PATH TO CELL \"*_lmcdc_rst*\";"]
 timing_untimed = [
-  { label = "pad_to_rst", from = "arst_n_i", to = "*_lmcdc_rst*" },
-  { label = "clk_a_to_rst", from = "*s_a_q*", to = "*_lmcdc_rst*" },
+  { label = "pad_to_rst", from = "arst_n_i", to = "*_lmcdc_rst*", because = "asyncpaths" },
+  { label = "clk_a_to_rst", from = "*s_a_q*", to = "*_lmcdc_rst*", because = "blocked" },
 ]
 timing_timed = [
   { label = "rst_stages", from = "*s_r_lmcdc_rst*", to = "*s_r_lmcdc_rst*" },
@@ -648,8 +653,8 @@ clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
 diamond_strategy = { map_infer_gsr = false, lse_force_gsr = "No" }
 lpf_lines = ["BLOCK RESETPATHS;", "BLOCK ASYNCPATHS;", "CLKSKEWDIFF CLKPORT \"clk_a_i\" CLKPORT \"clk_b_i\" 0.000000 ns;", "BLOCK PATH TO CELL \"*_lmcdc_rst*\";", "MAXDELAY FROM CELL \"*_lmcdc_rst*\" TO CELL \"*_lmcdc_rst*\" 7.300000 ns;"]
 timing_untimed = [
-  { label = "pad_to_rst", from = "arst_n_i", to = "*_lmcdc_rst*" },
-  { label = "clk_a_to_rst", from = "*s_a_q*", to = "*_lmcdc_rst*" },
+  { label = "pad_to_rst", from = "arst_n_i", to = "*_lmcdc_rst*", because = "asyncpaths" },
+  { label = "clk_a_to_rst", from = "*s_a_q*", to = "*_lmcdc_rst*", because = "blocked" },
 ]
 timing_timed = [
   { label = "rst_stages", from = "*s_r_lmcdc_rst*", to = "*s_r_lmcdc_rst*" },
