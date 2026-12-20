@@ -59,7 +59,12 @@ Diamond targets are always exclusive: Diamond is commonly licensed for one
 user, and a second run started while the first holds the seat fails
 ("Licensed number of users already reached"). The runner waits on a lock
 file instead. The lock file lives in one host-wide directory (`/tmp`, or
-`[run] lock_dir`), not in the per-user temporary directory. It is opened
+`[run] lock_dir`), not in the per-user temporary directory; `lock_dir`
+must be an absolute path (`~` is expanded), because a relative one would
+give runners started from different directories different locks. Since
+the lock file must belong to the user who runs the campaign, two users
+cannot share one lock file: each uses a `lock_dir` of their own, which
+serializes the runs of one user only. It is opened
 without following a symbolic link and must be a regular file with a single
 link, owned by the user who runs the campaign (a lock file of another user
 is refused: set `[run] lock_dir` to a directory of your own); its mode is
@@ -262,7 +267,7 @@ netlist or the report is complete; otherwise the check fails with an
 | Diamond `chain:*` | The `ldbanno` netlist exists, is not empty, has the top module and at least one register below it (traversed from the top), and is closed (`endmodule`). Registers inside an I/O logic block (`<port>_MGIOL`), in a wrapper or directly, count as I/O registers. |
 | Diamond `registers`, `no_shift_register`, `constraints:valid` | The map report starts with its title, has the Design Summary with every resource line read, reports 0 errors and ends with the run time summary. |
 | Diamond `no_warnings` | Synplify: the log has the `#Build: Synplify` line, no `@E:` line and ends with the closing banner. LSE: the log has the version line, no `ERROR -` line and the LSE elapsed time. |
-| Diamond constraint and `timing:*` checks | The TRACE report has its title and the setup, hold and setup-and-hold summaries; each timing preference lists as many paths as it scores (up to the `-v` limit of 10000), so a path that is not listed is not timed. |
+| Diamond constraint and `timing:*` checks | The TRACE report has its setup and hold parts, each with its report summary, clock-domain analysis and complete timing summary; every preference section states its items scored and both parts list the same preferences; the report ends with the complete setup-and-hold summary. Each timing preference lists as many paths as it scores (up to the `-v` limit), so a path that is not listed is not timed. An untimed path also needs positive evidence of the reason (below). |
 | Libero `chain:*`, `registers`, `no_shift_register` | The Synplify netlist exists, is not empty and has the top module with at least one cell, and the Synplify log is complete (as for Diamond). |
 | Libero constraint checks | The SmartTime script wrote its check file with every expected check (objects and application of each constraint, and the listing); each missing check fails with an `LM_ERROR`. |
 | Every case | `reports/lm_checks.txt` reports every check the case defines; a missing check is an `LM_ERROR`. |
@@ -386,7 +391,9 @@ guide block (`"docs/user_guide.md#name"`, the fenced block after a
 an example, unless `constraint_tools` restricts the examples to some tool
 kinds. The runner applies them on a timing netlist that defines only the
 case clocks (and asynchronous clock groups when
-`constraint_clock_groups = true`). For Vivado and Quartus it checks:
+`constraint_clock_groups = true`). For Quartus the project SDC, which the
+fitter and the metastability report read, holds the same clocks, groups
+and commands, so all three see the same timing. For Vivado and Quartus it checks:
 
 - `constraint:<source>:<n>:objects`: every `get_*` collection of the command
   is non-empty, so a renamed signal is reported instead of silently matching
@@ -433,7 +440,17 @@ A Diamond case can also check single paths in the TRACE report:
 `timing_untimed` and `timing_timed` list `{ label, from, to }` patterns
 (shell wildcards on the source and destination names of the report); a
 path listed under a timing preference is timed, a path listed under a
-`BLOCK` preference is not. `preference_checks` lists preferences of
+`BLOCK` preference is not. An absent path is not proof that it is
+untimed: each `timing_untimed` entry declares in `because` why TRACE
+leaves it untimed, and the complete report must state that reason:
+
+| `because` | Evidence in the TRACE report |
+|---|---|
+| `asyncpaths` | `BLOCK ASYNCPATHS` is among the global preferences in force (a path from a pad). |
+| `unrelated` | The clock-domain analysis reports the transfer between the two clock ports of `clocks = [source, destination]` as not reported because the domains are unrelated. |
+| `blocked` | A `BLOCK` preference lists the path as blocked. |
+
+`preference_checks` lists preferences of
 `lpf_lines` that TRACE must report, `{ label, preference, scored }` with
 `scored = "positive"` (every occurrence scores items: applied) or
 `"zero"` (present, but every occurrence scores 0 items: overridden), as
