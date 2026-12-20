@@ -9,6 +9,7 @@ from pathlib import Path
 
 from vunit import VUnit
 from vunit.sim_if.ghdl import GHDLInterface
+from vunit.sim_if.modelsim import ModelSimInterface
 
 from string_format_vectors import write as write_string_format_vectors
 
@@ -16,6 +17,7 @@ from string_format_vectors import write as write_string_format_vectors
 ROOT_DIR = Path(__file__).resolve().parents[2]
 SRC_DIR = ROOT_DIR / "src"
 TB_DIR = ROOT_DIR / "sim" / "tb"
+VSIM = "vsim.exe" if os.name == "nt" else "vsim"
 
 sys.path.insert(0, str(ROOT_DIR / "tools"))
 from lm_local_tools import (  # noqa: E402
@@ -71,8 +73,9 @@ try:
     expected_simulator = check_simulator_selection(args.questa)
     if args.questa:
         print(f"Questa: {setup_questa(args.questa)}")
+        selected = Path(os.environ["VUNIT_MODELSIM_PATH"]) / VSIM
     else:
-        setup_ghdl()
+        selected = Path(setup_ghdl())
     os.environ["VUNIT_SIMULATOR"] = expected_simulator
 except ToolSetupError as exc:
     sys.exit(f"ERROR: {exc}")
@@ -84,12 +87,16 @@ simulator = vu.get_simulator_name()
 print(f"Simulator: {simulator}")
 if simulator != expected_simulator:
     sys.exit(f"ERROR: VUnit selected {simulator}, expected {expected_simulator}")
+# the executable VUnit resolved must be the one that was validated
+if simulator == "modelsim":
+    resolved = Path(ModelSimInterface.find_prefix() or "") / VSIM
+else:
+    resolved = Path(GHDLInterface.find_prefix() or "") / GHDLInterface.executable
+if resolved.resolve() != selected.resolve():
+    sys.exit(f"ERROR: VUnit resolved {simulator} to {resolved}, but {selected} was validated")
 if simulator == "ghdl":
-    ghdl_prefix = GHDLInterface.find_prefix()
-    if Path(ghdl_prefix) != Path(os.environ["VUNIT_GHDL_PATH"]):
-        sys.exit(f"ERROR: VUnit uses GHDL from {ghdl_prefix}, expected {os.environ['VUNIT_GHDL_PATH']}")
-    ghdl_version = subprocess.check_output([str(Path(ghdl_prefix) / GHDLInterface.executable), "--version"], text=True)
-    print(f"GHDL: {ghdl_version.splitlines()[0]}, backend {GHDLInterface.determine_backend(ghdl_prefix)}")
+    ghdl_version = subprocess.check_output([str(resolved), "--version"], text=True)
+    print(f"GHDL: {ghdl_version.splitlines()[0]}, backend {GHDLInterface.determine_backend(str(resolved.parent))}")
 
 # Optionally add VUnit's builtin HDL utilities for checking, logging, communication...
 vu.add_vhdl_builtins()

@@ -5,7 +5,10 @@
 # tools/lm_local_tools.py). Copy this file to tools/local_tools.toml (not
 # versioned), or point LM_LOCAL_TOOLS to a copy, and edit the paths. The
 # file is required: no simulator is ever taken from PATH. Every path must be
-# absolute (~ and $VAR are expanded first).
+# absolute (~ and $VAR are expanded first). An env table may not set PATH,
+# the library search path (LD_LIBRARY_PATH, DYLD_LIBRARY_PATH), LD_PRELOAD,
+# LM_LOCAL_TOOLS or VUNIT_* variables: the simulator is selected only by
+# the paths below.
 
 # GHDL release used by CI: 6.0.0 with the LLVM backend. prefix, version and
 # backend are required and checked against "ghdl --version". lib_dirs are

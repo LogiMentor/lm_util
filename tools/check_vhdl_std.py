@@ -19,9 +19,11 @@ is" or "package <name> is") and depends on the units it names as
 analyzed in topological order, ties broken by file name. A reference to a
 unit that src/ does not declare, or a dependency cycle, is an error.
 
-GHDL: --ghdl, else the [ghdl] installation of tools/local_tools.toml (see
-tools/lm_local_tools.py; its library directories are set for this process
-only), else ghdl from PATH.
+GHDL: the [ghdl] installation of tools/local_tools.toml (required; see
+tools/lm_local_tools.py). Its library directories and environment are set
+for this process only, and its version and backend are checked; --ghdl
+<absolute path> replaces only the executable. GHDL is never taken from
+PATH.
 
 Only the Python standard library is used (tomllib needs Python 3.11).
 """

@@ -104,15 +104,29 @@ def prepend(var: str, entries: list[Path]) -> None:
     os.environ[var] = os.pathsep.join([str(entry) for entry in entries] + ([old] if old else []))
 
 
+# Variables that decide which simulator runs or which libraries it loads:
+# the runners set them from the explicit paths, an env table may not.
+PROTECTED_ENV = {"PATH", LIBRARY_PATH_VAR, "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "LD_PRELOAD", CONFIG_ENV}
+
+
 def apply_env(table: dict[str, Any], where: str) -> None:
+    """Set the variables of an env table; simulator-selecting variables are rejected."""
+    if not isinstance(table, dict):
+        raise ToolSetupError(f"{where}.env must be a table")
     for name, value in table.items():
+        if name in PROTECTED_ENV or name.startswith("VUNIT_"):
+            raise ToolSetupError(
+                f"{where}.env.{name} is not accepted: it could change which simulator or which libraries run "
+                "(use prefix, path and lib_dirs)"
+            )
         if not isinstance(value, str):
             raise ToolSetupError(f"{where}.env.{name} must be a string")
+    for name, value in table.items():
         os.environ[name] = expand(value)
 
 
-def probe(command: list[str]) -> list[str]:
-    """Output lines of a version command; a failed command is an error."""
+def probe(command: list[str]) -> tuple[list[str], list[str]]:
+    """(stdout lines, stderr lines) of a version command; a failed command is an error."""
     try:
         result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=120)
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -122,7 +136,29 @@ def probe(command: list[str]) -> list[str]:
         raise ToolSetupError(
             f"{' '.join(command)} failed with exit status {result.returncode}: {output[0] if output else 'no output'}"
         )
-    return [line.rstrip() for line in (result.stdout + result.stderr).splitlines()]
+    return [line.rstrip() for line in result.stdout.splitlines()], [line.rstrip() for line in result.stderr.splitlines()]
+
+
+GHDL_BANNER = re.compile(r"^GHDL (\S+) \(.*\) \[.* edition\]$")
+GHDL_BACKEND = re.compile(r"^\s*(\w+)(?: [\d.]+)? code generator$")
+
+
+def check_ghdl_version(lines: list[str], version: str, backend: str, ghdl: Path | str) -> None:
+    """The first line names exactly the version; exactly one code-generator line names the backend.
+
+    For example:
+      GHDL 6.0.0 (6.0.0.r0.ge589c698c) [Dunoon edition]
+       llvm 18.1.3 code generator
+    """
+    first = lines[0] if lines else ""
+    match = GHDL_BANNER.match(first)
+    if not match or match.group(1) != version:
+        raise ToolSetupError(f"[ghdl] expects GHDL {version}, {ghdl} reports: {first or 'nothing'}")
+    generators = [found.group(1).lower() for line in lines for found in [GHDL_BACKEND.match(line)] if found]
+    if generators != [backend.lower()]:
+        raise ToolSetupError(
+            f"[ghdl] expects the {backend} backend, {ghdl} reports code generator(s): {', '.join(generators) or 'none'}"
+        )
 
 
 def ghdl_table(config: dict[str, Any]) -> dict[str, Any]:
@@ -138,10 +174,12 @@ def ghdl_table(config: dict[str, Any]) -> dict[str, Any]:
 def setup_ghdl(executable: str | None = None, config: dict[str, Any] | None = None) -> str:
     """GHDL executable to use, after the [ghdl] environment is applied to this process.
 
-    The executable is <prefix>/bin/ghdl, or the absolute override. Its
-    directory goes first in PATH and into VUNIT_GHDL_PATH, the lib_dirs
-    first in the library search path, then the env table is applied; only
-    then is "ghdl --version" run and checked against version and backend.
+    The executable is <prefix>/bin/ghdl, or the absolute override. The env
+    table is applied first (it may not set PATH, the library search path or
+    VUNIT_* variables); then the executable directory goes first in PATH and
+    into VUNIT_GHDL_PATH and the lib_dirs first in the library search path,
+    so that nothing configurable can redirect the simulator. Only then is
+    "ghdl --version" run and checked against version and backend.
     """
     table = ghdl_table(load_config() if config is None else config)
     name = "ghdl.exe" if os.name == "nt" else "ghdl"
@@ -155,18 +193,13 @@ def setup_ghdl(executable: str | None = None, config: dict[str, Any] | None = No
     missing = [str(item) for item in lib_dirs if not item.is_dir()]
     if missing:
         raise ToolSetupError(f"[ghdl] lib_dirs not found: {', '.join(missing)}")
+    apply_env(table.get("env", {}), "[ghdl]")
     prepend("PATH", [ghdl.parent])
     if lib_dirs:
         prepend(LIBRARY_PATH_VAR, lib_dirs)
     os.environ["VUNIT_GHDL_PATH"] = str(ghdl.parent)
-    apply_env(table.get("env", {}), "[ghdl]")
-    lines = probe([str(ghdl), "--version"])
-    first = lines[0] if lines else ""
-    if not re.match(rf"^GHDL {re.escape(str(table['version']))}\b", first):
-        raise ToolSetupError(f"[ghdl] expects GHDL {table['version']}, {ghdl} reports: {first or 'nothing'}")
-    backend = str(table["backend"]).lower()
-    if not any(re.search(rf"\b{re.escape(backend)}\b", line.lower()) for line in lines):
-        raise ToolSetupError(f"[ghdl] expects the {table['backend']} backend, {ghdl} reports: {' / '.join(lines)}")
+    stdout, stderr = probe([str(ghdl), "--version"])
+    check_ghdl_version(stdout + stderr, str(table["version"]), str(table["backend"]), ghdl)
     return str(ghdl)
 
 
@@ -186,27 +219,35 @@ def setup_questa(edition: str, config: dict[str, Any] | None = None) -> str:
     if not vsim.is_file():
         raise ToolSetupError(f"[questa.{edition}] path has no vsim: {vsim}")
     apply_env(table.get("env", {}), f"[questa.{edition}]")
-    banner = check_edition(edition, probe([str(vsim), "-version"]), vsim)
+    stdout, stderr = probe([str(vsim), "-version"])
+    banner = check_edition(edition, stdout, vsim, stderr)
     os.environ["VUNIT_SIMULATOR"] = "modelsim"
     os.environ["VUNIT_MODELSIM_PATH"] = str(bin_dir)
     return banner
 
 
-def check_edition(edition: str, lines: list[str], vsim: Path | str) -> str:
+# Any line that names a Questa or ModelSim product (a banner of some edition)
+PRODUCT_NAME = re.compile(r"(?i)\b(?:questa\w*|modelsim\w*)\b")
+
+
+def check_edition(edition: str, stdout: list[str], vsim: Path | str, stderr: list[str] | None = None) -> str:
     """The banner of the edition: the first line of "vsim -version", matched exactly.
 
-    Empty or malformed output, another product (a full Questa, a ModelSim,
-    another vendor edition) and output that also carries the banner of
-    another edition are rejected.
+    Across stdout and stderr there must be exactly one line naming a
+    Questa or ModelSim product, and it must be that banner: empty or
+    malformed output, another product (a full Questa, a ModelSim, another
+    vendor edition) and output that carries any second product banner are
+    rejected.
     """
-    first = lines[0] if lines else ""
+    first = stdout[0] if stdout else ""
     if not EDITION_BANNERS[edition].match(first):
         raise ToolSetupError(
             f"{vsim} is not the Questa {edition} vendor edition: 'vsim -version' reports '{first or 'nothing'}'"
         )
-    others = [line for line in lines for name, banner in EDITION_BANNERS.items() if name != edition and banner.match(line)]
-    if others:
-        raise ToolSetupError(f"{vsim}: ambiguous 'vsim -version' output, also reports '{others[0]}'")
+    products = [line for line in [*stdout, *(stderr or [])] if PRODUCT_NAME.search(line)]
+    if products != [first]:
+        others = [line for line in products if line is not first] or products[1:]
+        raise ToolSetupError(f"{vsim}: ambiguous 'vsim -version' output, it also reports '{others[0]}'")
     return first
 
 
