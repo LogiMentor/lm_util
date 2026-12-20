@@ -123,14 +123,11 @@ no-port design.
 
 Only the five reference targets below have been run. Last full campaign
 (every case of `cases.toml` on each of them, all passed), 2026-12-20, on
-the LogiMentor reference workstation (Linux 6.8). One Diamond case
-(`ccd_resync_4ff`, LSE) was run again after `diamondc` crashed (signal 11)
-after Map, in `ncd2vdb`: the runner fails every case whose tool is
-terminated by a signal. The rerun passed. An earlier campaign of the same
-day had one such crash at the same step, on another case. The Libero case
-`neg_cdc_fixture_libero_pin_colon` was run again after a fix of the
-runner, which now reads error lines with single spaces (Libero writes
-some with two spaces to stdout); it passed:
+the LogiMentor reference workstation (Linux 6.8), with no rerun and no
+retry. Earlier campaigns of the same day had two `diamondc` crashes
+(signal 11) after Map, in `ncd2vdb`, on different cases; the runner
+fails every case whose tool is terminated by a signal, and both cases
+passed when run again:
 
 | Target | Tool versions (from the logs) | Device | Cases |
 | --- | --- | --- | ---: |
