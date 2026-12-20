@@ -36,11 +36,13 @@ jobs:
       - name: Check LFSR tap polynomials
         run: python tools/check_lfsr_taps.py
 
+      - name: Test the runner logic (simulator selection, synthesis evaluation)
+        run: python -m unittest discover -s tools/tests -v
+
       - name: Generate vendor synthesis dry-run scripts
         run: >
           python tools/synth/run_vendor_synth.py
           --config tools/synth/local.example.toml
-          --case delay_srl_32x8_depth32_boundary
           --dry-run
           --include-disabled
           --out vendor_synth_out/ci-dry-run
@@ -58,11 +60,25 @@ jobs:
         with:
           python-version: "3.12"
 
+      # setup-ghdl installs the GNAT runtime with apt-get; a stale package
+      # index on the runner image makes that download fail (404)
+      - name: Refresh the package index
+        run: sudo apt-get update
+
       - name: Install GHDL
         uses: ghdl/setup-ghdl@75eff367dadc0cd06454a118db0b458d44fdc3c3 # v1.5.1
         with:
           version: v6.0.0
           backend: llvm
+
+      - name: Configure GHDL by explicit path
+        # The runners never take GHDL from PATH: they read its absolute
+        # installation prefix, version and backend from a local tools file.
+        run: |
+          prefix="$(dirname "$(dirname "$(readlink -f "$(command -v ghdl)")")")"
+          printf '[ghdl]\nprefix = "%s"\nversion = "6.0.0"\nbackend = "llvm"\n' "$prefix" > "$RUNNER_TEMP/local_tools.toml"
+          cat "$RUNNER_TEMP/local_tools.toml"
+          echo "LM_LOCAL_TOOLS=$RUNNER_TEMP/local_tools.toml" >> "$GITHUB_ENV"
 
       - name: Analyze and synthesize src/ with --std=93 and --std=08
         run: python tools/check_vhdl_std.py
@@ -70,8 +86,6 @@ jobs:
   vunit:
     name: VUnit regression
     runs-on: ubuntu-24.04
-    env:
-      VUNIT_SIMULATOR: ghdl
 
     steps:
       - name: Check out repository
@@ -83,6 +97,11 @@ jobs:
           python-version: "3.12"
           cache: pip
 
+      # setup-ghdl installs the GNAT runtime with apt-get; a stale package
+      # index on the runner image makes that download fail (404)
+      - name: Refresh the package index
+        run: sudo apt-get update
+
       - name: Install GHDL
         uses: ghdl/setup-ghdl@75eff367dadc0cd06454a118db0b458d44fdc3c3 # v1.5.1
         with:
@@ -93,6 +112,15 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
+
+      - name: Configure GHDL by explicit path
+        # The runners never take GHDL from PATH: they read its absolute
+        # installation prefix, version and backend from a local tools file.
+        run: |
+          prefix="$(dirname "$(dirname "$(readlink -f "$(command -v ghdl)")")")"
+          printf '[ghdl]\nprefix = "%s"\nversion = "6.0.0"\nbackend = "llvm"\n' "$prefix" > "$RUNNER_TEMP/local_tools.toml"
+          cat "$RUNNER_TEMP/local_tools.toml"
+          echo "LM_LOCAL_TOOLS=$RUNNER_TEMP/local_tools.toml" >> "$GITHUB_ENV"
 
       - name: Show tool versions
         run: |
