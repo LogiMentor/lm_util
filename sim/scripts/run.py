@@ -3,6 +3,7 @@
 import argparse
 import os
 import subprocess
+import sys
 from itertools import product
 from pathlib import Path
 
@@ -15,6 +16,15 @@ from string_format_vectors import write as write_string_format_vectors
 ROOT_DIR = Path(__file__).resolve().parents[2]
 SRC_DIR = ROOT_DIR / "src"
 TB_DIR = ROOT_DIR / "sim" / "tb"
+
+sys.path.insert(0, str(ROOT_DIR / "tools"))
+from lm_local_tools import (  # noqa: E402
+    EDITION_BANNERS,
+    ToolSetupError,
+    check_simulator_selection,
+    setup_ghdl,
+    setup_questa,
+)
 
 
 def generate_tests(test, **param_lists):
@@ -45,22 +55,39 @@ def generate_tests(test, **param_lists):
 
 parser = argparse.ArgumentParser(add_help=False)
 parser.add_argument('--level', choices=['fast', 'full'], default='fast')
+parser.add_argument('--questa', choices=sorted(EDITION_BANNERS), default=None,
+                    help='simulate with this vendor edition of Questa (path from tools/local_tools.toml)')
 
 # Use parse_known_args to let VUnit handle the rest
 args, remaining_argv = parser.parse_known_args()
 
-# Without VUNIT_SIMULATOR, VUnit takes the first simulator it finds in the
-# PATH (ModelSim before GHDL). Default to the reference simulator so another
-# one is used only when it is chosen explicitly.
-os.environ.setdefault("VUNIT_SIMULATOR", "ghdl")
+# Simulator selection. GHDL is the reference simulator. Questa is used only
+# in one of its vendor editions, chosen with --questa. Both are taken from
+# the explicit absolute paths of tools/local_tools.toml, never from PATH: a
+# full Questa could otherwise be picked up (and its license used) by
+# mistake. Any other simulator, preset with VUNIT_SIMULATOR or chosen on the
+# VUnit command line, is rejected.
+try:
+    expected_simulator = check_simulator_selection(args.questa)
+    if args.questa:
+        print(f"Questa: {setup_questa(args.questa)}")
+    else:
+        setup_ghdl()
+    os.environ["VUNIT_SIMULATOR"] = expected_simulator
+except ToolSetupError as exc:
+    sys.exit(f"ERROR: {exc}")
 
 # Create VUnit instance by parsing command line arguments
 vu = VUnit.from_argv(argv=remaining_argv, compile_builtins=False)
 
 simulator = vu.get_simulator_name()
 print(f"Simulator: {simulator}")
+if simulator != expected_simulator:
+    sys.exit(f"ERROR: VUnit selected {simulator}, expected {expected_simulator}")
 if simulator == "ghdl":
     ghdl_prefix = GHDLInterface.find_prefix()
+    if Path(ghdl_prefix) != Path(os.environ["VUNIT_GHDL_PATH"]):
+        sys.exit(f"ERROR: VUnit uses GHDL from {ghdl_prefix}, expected {os.environ['VUNIT_GHDL_PATH']}")
     ghdl_version = subprocess.check_output([str(Path(ghdl_prefix) / GHDLInterface.executable), "--version"], text=True)
     print(f"GHDL: {ghdl_version.splitlines()[0]}, backend {GHDLInterface.determine_backend(ghdl_prefix)}")
 

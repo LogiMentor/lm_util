@@ -18,6 +18,7 @@ FORBIDDEN_PATHS = (
     "vendor_synth_out/",
     "vunit_out/",
     "tools/synth/local.toml",
+    "tools/local_tools.toml",
 )
 
 FORBIDDEN_BASENAMES = {

@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Local simulator selection, read by sim/scripts/run.py,
+# sim/scripts/check_elab_failures.py and tools/check_vhdl_std.py (see
+# tools/lm_local_tools.py). Copy this file to tools/local_tools.toml (not
+# versioned), or point LM_LOCAL_TOOLS to a copy, and edit the paths. The
+# file is required: no simulator is ever taken from PATH. Every path must be
+# absolute (~ and $VAR are expanded first).
+
+# GHDL release used by CI: 6.0.0 with the LLVM backend. prefix, version and
+# backend are required and checked against "ghdl --version". lib_dirs are
+# added to the library search path of the runners only (LD_LIBRARY_PATH on
+# Linux), for example a directory holding the GNAT runtime (libgnat-13.so)
+# when it is not installed system-wide.
+[ghdl]
+prefix = "/opt/ghdl-6.0.0-llvm"
+lib_dirs = []
+version = "6.0.0"
+backend = "llvm"
+
+# Vendor editions of Questa for "sim/scripts/run.py --questa <edition>".
+# path is the directory that holds vsim; env holds the variables the edition
+# needs, typically its license. "vsim -version" must succeed and its first
+# line must be the banner of the edition ("Questa Lattice OEM Edition-64
+# vsim ..." or "QuestaSim Pro Microchip Edition-64 vsim ..."), otherwise
+# run.py stops: a full Questa, a ModelSim or another vendor edition is never
+# used.
+[questa.lattice]
+path = "/opt/lscc/diamond/3.14/questasim/bin"
+env = { LM_LICENSE_FILE = "/path/to/lattice_license.dat" }
+
+[questa.microchip]
+path = "/opt/microchip/Libero_SoC/2026.1/Libero_SoC/QuestaSim_Pro/bin"
+# QuestaSim Pro 2025.x reads the license server from SALT_LICENSE_SERVER;
+# LM_LICENSE_FILE alone is not enough ("Unable to checkout a license").
+env = { LM_LICENSE_FILE = "port@license-host", SALT_LICENSE_SERVER = "port@license-host" }
