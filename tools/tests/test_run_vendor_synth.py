@@ -10,6 +10,7 @@ python -m unittest discover -s tools/tests
 from __future__ import annotations
 
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -282,6 +283,14 @@ class EvaluationTest(unittest.TestCase):
             rv.validate_expectations("x", {"test_corrupt": {"report": "a.rpt", "mode": "empty", "invalidates": ["registers"]}})
         with self.assertRaisesRegex(ValueError, "expect_tool_errors"):
             rv.validate_expectations("x", {"expect_error": "Error: SDC0021"})
+        for status in (None, 0, 137, True):
+            with self.subTest(status=status), self.assertRaisesRegex(ValueError, "expect_tool_status"):
+                options = {"expect_tool_errors": ["Error: x"]}
+                if status is not None:
+                    options["expect_tool_status"] = status
+                rv.validate_expectations("x", options)
+        with self.assertRaisesRegex(ValueError, "expect_tool_status needs expect_tool_errors"):
+            rv.validate_expectations("x", {"expect_tool_status": 1})
 
     def test_unknown_check_name_in_expectation(self) -> None:
         case = rv.SynthCase(
@@ -403,10 +412,132 @@ class CorruptionTest(unittest.TestCase):
             status, message = rv.judge_tool_failure(case, case_dir, 1)
             self.assertEqual(status, "failed")
             self.assertIn("unrelated tool errors", message)
+            # fatal and crash diagnostics are errors too
+            for extra in (
+                "FATAL: license manager unavailable",
+                "Fatal Error: another error",
+                "error: lowercase diagnostic",
+                "Segmentation fault (core dumped)",
+                "/opt/vendor/bin/libero: line 12: 4242 Killed \"$BIN\" \"$@\"",
+                "Killed",
+                "INFO: abnormal program termination of the placer",
+            ):
+                with self.subTest(extra=extra):
+                    (case_dir / "libero.log").write_text(log + extra + "\n")
+                    status, message = rv.judge_tool_failure(case, case_dir, 1)
+                    self.assertEqual(status, "failed")
+                    self.assertIn("unrelated tool errors", message)
+            # ordinary lines that only mention errors are not error lines
+            (case_dir / "libero.log").write_text(log + "2 errors found.\nINFO: Abort flow if errors are found in SDC\n")
+            self.assertEqual(rv.judge_tool_failure(case, case_dir, 1)[0], "passed")
+            (case_dir / "libero.log").write_text(log)
+            # the declared ordinary failure status only; shell-encoded signals fail
+            for status_code, text in ((2, "status 2, expected 1"), (137, "SIGKILL"), (139, "SIGSEGV"), (143, "SIGTERM")):
+                with self.subTest(status=status_code):
+                    status, message = rv.judge_tool_failure(case, case_dir, status_code)
+                    self.assertEqual(status, "failed")
+                    self.assertIn(text, message)
             (case_dir / "libero.log").write_text("\n".join(log.splitlines()[1:]) + "\n")
             status, message = rv.judge_tool_failure(case, case_dir, 1)
             self.assertEqual(status, "failed")
             self.assertIn("SDC0021", message)
+
+
+LAUNCHER = """#!/bin/sh
+# vendor-style launcher: runs the real program without exec
+"$(dirname "$0")/child.sh" "$@"
+exit $?
+"""
+
+
+def write_script(path: Path, text: str) -> Path:
+    path.write_text(text)
+    path.chmod(0o755)
+    return path
+
+
+@unittest.skipIf(os.name == "nt", "shell launchers and signals are POSIX")
+class TerminationTest(unittest.TestCase):
+    """A vendor child killed behind a shell launcher, and the retry ordering."""
+
+    def test_shell_encoded_signals(self) -> None:
+        self.assertEqual(rv.termination_signal(-11), 11)
+        self.assertEqual(rv.termination_signal(137), 9)
+        self.assertEqual(rv.termination_signal(139), 11)
+        self.assertEqual(rv.termination_signal(143), 15)
+        for code in (0, 1, 2, 3, 127, 128, None):
+            self.assertIsNone(rv.termination_signal(code))
+
+    def test_killed_child_behind_launcher_fails_expected_tool_failure(self) -> None:
+        """The child writes every expected diagnostic, then is killed: the case fails."""
+        case = CASES["neg_cdc_fixture_libero_pin_colon"]
+        lines = [
+            "Error: SDC0021: /x/lm_synth_top_timing.sdc:4: Invalid max delay constraint: the -from value [get_pins {*_lmcdc_src*:CLK}] is incorrect.",
+            "Error: SDC0023: /x/lm_synth_top_timing.sdc:4: Invalid max delay constraint: the -to value [get_pins {*_lmcdc_s1*:D}] is incorrect.",
+            "Error while executing command check_constraints:",
+            "Error: The command 'run_tool' failed.",
+            "LM_ERROR:",
+            "Error: Failure when executing Tcl script. [ Line 5 ]",
+            "Error: The Execute Script command failed.",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            launcher = write_script(bin_dir / "libero", LAUNCHER)
+            body = "".join(f"printf '%s\\n' {shlex.quote(line)} >> libero.log\n" for line in lines)
+            write_script(bin_dir / "child.sh", "#!/bin/sh\n" + body + "kill -KILL $$\n")
+            # the expected diagnostics alone pass
+            probe = Path(tmp) / "probe"
+            probe.mkdir()
+            (probe / "libero.log").write_text("\n".join(lines) + "\n")
+            self.assertEqual(rv.judge_tool_failure(case, probe, 1)[0], "passed")
+
+            config = rv.load_toml(rv.DEFAULT_CONFIG)
+            base = next(item for item in rv.load_targets(config) if item.tool == "libero")
+            tgt = rv.Target(name=base.name, tool="libero", executable=str(launcher), enabled=True, options=dict(base.options))
+            out = Path(tmp) / "out"
+            out.mkdir()
+            result = rv.run_case(tgt, case, out, [], dry_run=False, ignore_expected=False, lock_dir=Path(tmp))
+            self.assertEqual(result["returncode"], 137)
+            self.assertEqual(result["status"], "failed")
+            self.assertIn("SIGKILL", result["message"])
+            # the logs carry exactly the expected diagnostics, plus the shell's "Killed" report
+            self.assertTrue(all(line in (out / tgt.name / case.name / "libero.log").read_text() for line in lines))
+
+    def test_signal_is_not_retried(self) -> None:
+        """A transient-looking failure killed by a signal is not retried; a later success cannot hide it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            case_dir = Path(tmp)
+            marker = case_dir / "first_attempt_done"
+            script = write_script(
+                case_dir / "tool.sh",
+                f"#!/bin/sh\nif [ -e {marker} ]; then echo ok; exit 0; fi\n"
+                f"touch {marker}\necho \"couldn't read file foo.tcl\"\nkill -SEGV $$\n",
+            )
+            outcome = rv.run_commands([[str(script)]], case_dir, dict(os.environ), ())
+            self.assertEqual(outcome["signal"], signal.SIGSEGV)
+            self.assertEqual(outcome["retries"], [])
+            # behind a launcher the same signal arrives as 139
+            marker.unlink()
+            write_script(case_dir / "child.sh", (case_dir / "tool.sh").read_text())
+            launcher = write_script(case_dir / "launcher.sh", LAUNCHER)
+            outcome = rv.run_commands([[str(launcher)]], case_dir, dict(os.environ), ())
+            self.assertEqual((outcome["returncode"], outcome["signal"]), (139, signal.SIGSEGV))
+
+    def test_transient_failure_retried_with_logs_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            case_dir = Path(tmp)
+            marker = case_dir / "first_attempt_done"
+            script = write_script(
+                case_dir / "tool.sh",
+                f"#!/bin/sh\nif [ -e {marker} ]; then echo ok; exit 0; fi\n"
+                f"touch {marker}\necho \"couldn't read file foo.tcl\"\nexit 1\n",
+            )
+            outcome = rv.run_commands([[str(script)]], case_dir, dict(os.environ), ())
+            self.assertEqual((outcome["returncode"], outcome["signal"]), (0, None))
+            self.assertEqual(len(outcome["retries"]), 1)
+            self.assertIn("exit status 1", outcome["retries"][0])
+            self.assertIn("couldn't read file", (case_dir / "stdout.attempt1.txt").read_text())
 
 
 class OriginalReportTest(unittest.TestCase):

@@ -1145,7 +1145,9 @@ ports = [
 clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
 sdc_lines = ["set_max_delay 7.300 -from [get_pins {*_lmcdc_src*:CLK}] -to [get_pins {*_lmcdc_s1*:D}]"]
 # Libero 2026.1 reports SDC0021 (-from) and SDC0023 (-to); the other lines
-# are the failure of the flow that these errors stop
+# are the failure of the flow that these errors stop, and libero exits
+# with status 1
+expect_tool_status = 1
 expect_tool_errors = [
   'Error: SDC0021: \S+/lm_synth_top_timing\.sdc:4: Invalid max delay constraint: the -from value \[get_pins \{\*_lmcdc_src\*:CLK\}\] is incorrect\.',
   'Error: SDC0023: \S+/lm_synth_top_timing\.sdc:4: Invalid max delay constraint: the -to value \[get_pins \{\*_lmcdc_s1\*:D\}\] is incorrect\.',

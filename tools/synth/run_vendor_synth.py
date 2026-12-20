@@ -221,6 +221,12 @@ class SynthCase:
         """Regexes of the complete set of error lines of a run that must fail in the vendor tool."""
         return list(self.options.get("expect_tool_errors", []))
 
+    @property
+    def expected_tool_status(self) -> int | None:
+        """The ordinary failure exit status of a run that must fail in the vendor tool (Libero: 1)."""
+        value = self.options.get("expect_tool_status")
+        return None if value is None else int(value)
+
 
 EXPECTATION_KEYS = ("vivado", "quartus", "diamond", "diamond_synplify", "diamond_lse", "libero")
 
@@ -268,14 +274,22 @@ def validate_expectations(name: str, options: dict[str, Any]) -> None:
             raise ValueError(f"Case {name}: test_corrupt needs 'invalidates', the list of checks the corruption invalidates")
         if not options.get("expect_error"):
             raise ValueError(f"Case {name}: test_corrupt needs expect_error, the LM_ERROR text of the invalidated checks")
-    elif options.get("expect_error"):
+    if options.get("expect_error") and corrupt is None:
         raise ValueError(f"Case {name}: expect_error applies to test_corrupt cases; a tool failure uses expect_tool_errors")
     tool_errors = options.get("expect_tool_errors")
+    if "expect_tool_status" in options and tool_errors is None:
+        raise ValueError(f"Case {name}: expect_tool_status needs expect_tool_errors")
     if tool_errors is not None:
         if not isinstance(tool_errors, list) or not tool_errors:
             raise ValueError(f"Case {name}: expect_tool_errors must be a non-empty list of regexes")
         for pattern in tool_errors:
             compile_pattern(name, "expect_tool_errors", pattern)
+        status = options.get("expect_tool_status")
+        if not isinstance(status, int) or isinstance(status, bool) or not 0 < status < 128:
+            raise ValueError(
+                f"Case {name}: expect_tool_errors needs expect_tool_status, the ordinary failure exit status "
+                "of the tool (1 to 127; a status above 128 is a shell-encoded signal)"
+            )
         if corrupt is not None or options.get("expect_failed_checks"):
             raise ValueError(f"Case {name}: expect_tool_errors excludes test_corrupt and expect_failed_checks")
     for option in ("expect_failed_checks", "expect_passed_checks"):
@@ -2732,23 +2746,89 @@ def tool_error_lines(case_dir: Path) -> list[str]:
             if line.startswith(("#", "Download Error:")):
                 # Vivado echoes the sourced script; Libero logs failed update checks
                 continue
-            if re.match(r"(?:LM_ERROR|ERROR|Error|CRITICAL WARNING|Critical Warning)\b", line) and line not in found:
+            if (ERROR_LINE.match(line) or CRASH_TEXT.search(line) or KILLED_TEXT.search(line)) and line not in found:
                 found.append(line)
     return found
+
+
+# Error lines of the tool logs: errors, fatal errors and critical warnings
+# at the start of a line (any case: "Error:", "ERROR -", "error:",
+# "FATAL:", "Fatal Error", "LM_ERROR"), and crash messages anywhere in a
+# line (a segmentation fault, a core dump, "Killed" from a shell launcher).
+ERROR_LINE = re.compile(r"(?:LM_ERROR|ERROR|FATAL|FATAL ERROR|CRITICAL WARNING|INTERNAL ERROR)\b", flags=re.IGNORECASE)
+CRASH_TEXT = re.compile(
+    r"\b(?:segmentation fault|segfault|core dumped|abnormal program termination|bus error|stack dump|fatal error)\b",
+    flags=re.IGNORECASE,
+)
+KILLED_TEXT = re.compile(r"(?:^|\s)Killed\b")
+
+
+def termination_signal(returncode: int | None) -> int | None:
+    """Signal that terminated a vendor command, or None.
+
+    A negative return code is a signal reported by Python. A tool started
+    through a shell launcher that does not exec the real program reports a
+    signal of its child as 128 + N (137 for SIGKILL, 139 for SIGSEGV, 143
+    for SIGTERM): on POSIX such a status is taken as a signal too.
+    """
+    if returncode is None:
+        return None
+    if returncode < 0:
+        return -returncode
+    if os.name != "nt" and returncode > 128 and (returncode - 128) in {int(item) for item in signal.valid_signals()}:
+        return returncode - 128
+    return None
+
+
+def run_commands(
+    commands: list[list[str]], case_dir: Path, env: dict[str, str], keep_fds: tuple[int, ...]
+) -> dict[str, Any]:
+    """Run the commands of a case, retrying a transient failure once.
+
+    The termination of each command is classified right after it exits,
+    before any retry decision: a command terminated by a signal ends the
+    run (no retry), whatever its output says. The logs of an attempt that
+    is retried are kept as stdout.attempt<k>.txt and stderr.attempt<k>.txt.
+    Returns returncode, signal (or None) and the messages of the retried
+    attempts.
+    """
+    outcome: dict[str, Any] = {"returncode": None, "signal": None, "retries": []}
+    for attempt in range(1, ATTEMPTS + 1):
+        with (case_dir / "stdout.log").open("w", encoding="utf-8") as stdout, (case_dir / "stderr.log").open("w", encoding="utf-8") as stderr:
+            for command in commands:
+                outcome["returncode"] = run_vendor_command(command, case_dir, stdout, stderr, env, keep_fds)
+                outcome["signal"] = termination_signal(outcome["returncode"])
+                if outcome["returncode"] != 0:
+                    break
+        if outcome["signal"] is not None or outcome["returncode"] == 0:
+            return outcome
+        message = first_failure_message(case_dir)
+        if attempt == ATTEMPTS or not any(pattern.search(message) for pattern in TRANSIENT_FAILURES):
+            return outcome
+        for name in ("stdout", "stderr"):
+            (case_dir / f"{name}.log").replace(case_dir / f"{name}.attempt{attempt}.txt")
+        outcome["retries"].append(f"attempt {attempt}: exit status {outcome['returncode']}: {message}")
+        print(f"  retrying after a transient tool failure: {message}")
+    return outcome
 
 
 def judge_tool_failure(case: SynthCase, case_dir: Path, returncode: int) -> tuple[str, str]:
     """Verdict of a case that expects the vendor tool to fail (expect_tool_errors).
 
-    The tool must exit with a non-zero status (a signal always fails the
-    case); every declared error regex must match at least one error line of
-    the logs, and every error line must match one of them, so that an
+    The tool must exit with the declared ordinary failure status
+    (expect_tool_status); a signal, also one reported by a shell launcher
+    as 128 + N, always fails the case. Every declared error regex must
+    match at least one error line of the logs, and every error line (fatal
+    and crash messages included) must match one of them, so that an
     unrelated fatal error fails the case.
     """
+    terminated = termination_signal(returncode)
+    if terminated is not None:
+        return "failed", f"vendor tool terminated by signal {signal_name(terminated)} (exit status {returncode})"
     if returncode == 0:
         return "failed", "negative case: the vendor tool was expected to fail and succeeded"
-    if returncode < 0:
-        return "failed", f"vendor tool terminated by signal {signal_name(-returncode)}"
+    if returncode != case.expected_tool_status:
+        return "failed", f"negative case: the vendor tool exited with status {returncode}, expected {case.expected_tool_status}"
     patterns = case.expected_tool_errors
     lines = tool_error_lines(case_dir)
     absent = [pattern for pattern in patterns if not any(re.fullmatch(pattern, line) for line in lines)]
@@ -3017,27 +3097,21 @@ def run_case(
     lock: Any = HostLock(target.tool, lock_dir) if exclusive else contextlib.nullcontext()
     with lock:
         keep_fds = (lock.fileno(),) if exclusive else ()
-        for attempt in range(1, ATTEMPTS + 1):
-            with (case_dir / "stdout.log").open("w", encoding="utf-8") as stdout, (case_dir / "stderr.log").open("w", encoding="utf-8") as stderr:
-                for command in commands:
-                    result["returncode"] = run_vendor_command(command, case_dir, stdout, stderr, env, keep_fds)
-                    if result["returncode"] != 0:
-                        break
-            message = first_failure_message(case_dir) if result["returncode"] != 0 else ""
-            if not any(pattern.search(message) for pattern in TRANSIENT_FAILURES) or attempt == ATTEMPTS:
-                break
-            result.setdefault("retries", []).append(message)
-            print(f"  retrying after a transient tool failure: {message}")
+        outcome = run_commands(commands, case_dir, env, keep_fds)
+    result["returncode"] = outcome["returncode"]
+    if outcome["retries"]:
+        result["retries"] = outcome["retries"]
     result["seconds"] = round(time.monotonic() - started, 3)
     result["tool_version"] = tool_version(target, case_dir)
 
-    if result["returncode"] is not None and result["returncode"] < 0:
-        # killed by a signal (a crash of the vendor tool, for example): the
-        # case fails whatever it expects
+    if outcome["signal"] is not None:
+        # killed by a signal (a crash of the vendor tool, for example, also
+        # behind a shell launcher): the case fails whatever it expects
         message = first_failure_message(case_dir)
         result.update(
             status="failed",
-            message=f"vendor tool terminated by signal {signal_name(-result['returncode'])}" + (f": {message}" if message else ""),
+            message=f"vendor tool terminated by signal {signal_name(outcome['signal'])} (exit status {outcome['returncode']})"
+            + (f": {message}" if message else ""),
         )
         return result
     if case.expected_tool_errors and not ignore_expected:
