@@ -127,33 +127,22 @@ no-port design.
 ## Verified On
 
 Only the five reference targets below have been run, on the LogiMentor
-reference workstation (Linux 6.8). Every case of `cases.toml` passed on
-each of them, on the first run: within the two campaigns cited below, no
-individual case needed a rerun or a retry.
+reference workstation (Linux 6.8), in one full campaign on 2026-12-21
+with the current runner and cases. Every case of `cases.toml` passed on
+each of them on the first run: no individual case needed a rerun or a
+retry.
 
-- `quartus-cyclonev`, `diamond-ecp5-synplify` and `diamond-ecp5-lse`:
-  rerun on 2026-12-20 with the current runner, which checks complete
-  TRACE reports and positive evidence for untimed Diamond paths, and
-  gives the Quartus project SDC the clocks and constraints of the
-  constraint check.
-- `vivado-artix7` and `libero-polarfire`: from the previous full
-  campaign of 2026-12-20. The changes made after it (TRACE and untimed
-  path checks for Diamond, the Quartus project SDC, the absolute
-  `[run] lock_dir`, letter case of the protected simulator environment
-  names) do not touch how Vivado and Libero cases are run or judged.
-
-Earlier campaigns of the same day had two `diamondc` crashes (signal 11)
-after Map, in `ncd2vdb`, on different cases; the runner fails every case
-whose tool is terminated by a signal, and both cases passed when run
-again.
+Campaigns of 2026-12-20 had two `diamondc` crashes (signal 11) after Map,
+in `ncd2vdb`, on different cases; the runner fails every case whose tool
+is terminated by a signal, and both cases passed when run again.
 
 | Target | Tool versions (from the logs) | Device | Cases |
 | --- | --- | --- | ---: |
-| `vivado-artix7` | Vivado v2024.1 (64-bit), SW Build 5076996 | `xc7a35tcsg324-1` | 27 |
-| `quartus-cyclonev` | Quartus Prime 25.1std.0 Build 1129 SC Lite Edition | `5CSEMA5F31C6` | 32 |
-| `diamond-ecp5-synplify` | Diamond 3.14.0.75.2, Synplify Pro V-2023.09L-2 | `LFE5U-25F-6BG381C` | 32 |
-| `diamond-ecp5-lse` | Diamond 3.14.0.75.2, LSE 3.14.0.75.2 | `LFE5U-25F-6BG381C` | 31 |
-| `libero-polarfire` | Libero SoC 2026.1.0.17, Synplify Pro Y-2026.03M | `MPF100T-FCG484-1` | 24 |
+| `vivado-artix7` | Vivado v2024.1 (64-bit), SW Build 5076996 | `xc7a35tcsg324-1` | 29 |
+| `quartus-cyclonev` | Quartus Prime 25.1std.0 Build 1129 SC Lite Edition | `5CSEMA5F31C6` | 34 |
+| `diamond-ecp5-synplify` | Diamond 3.14.0.75.2, Synplify Pro V-2023.09L-2 | `LFE5U-25F-6BG381C` | 35 |
+| `diamond-ecp5-lse` | Diamond 3.14.0.75.2, LSE 3.14.0.75.2 | `LFE5U-25F-6BG381C` | 34 |
+| `libero-polarfire` | Libero SoC 2026.1.0.17, Synplify Pro Y-2026.03M | `MPF100T-FCG484-1` | 26 |
 
 The other targets of `local.example.toml` (`vivado-ultrascale`,
 `quartus-max10`) are examples, not verified: the CI dry run only generates
