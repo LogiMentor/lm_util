@@ -128,7 +128,8 @@ no-port design.
 
 Only the five reference targets below have been run, on the LogiMentor
 reference workstation (Linux 6.8). Every case of `cases.toml` passed on
-each of them, on the first run, with no rerun and no retry:
+each of them, on the first run: within the two campaigns cited below, no
+individual case needed a rerun or a retry.
 
 - `quartus-cyclonev`, `diamond-ecp5-synplify` and `diamond-ecp5-lse`:
   rerun on 2026-12-20 with the current runner, which checks complete
@@ -197,8 +198,10 @@ at the generated scripts:
   `CRITICAL WARNING:` line of `vivado.log` names one of the listed source
   files (matched by file name).
 - Quartus: the flow runs Analysis & Synthesis, the Fitter and
-  `report_metastability` in the Timing Analyzer, with the case `clocks`
-  declared in a generated SDC (several clocks are asynchronous groups). For
+  `report_metastability` in the Timing Analyzer, with a generated project
+  SDC that holds the case `clocks` and the constraint commands of the
+  case; the clocks are declared as asynchronous groups only when the case
+  sets `constraint_clock_groups = true`. For
   each chain, the registers listed as synchronization registers must match
   the expected count (`chain:<label>:count`) and be identified as
   `User Specified` (`chain:<label>:synchronizer`), that is through the
