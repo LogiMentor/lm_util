@@ -12,7 +12,7 @@ files = [
 # expressions). The attribute block of a CDC unit carries the attributes of
 # every tool; a tool that does not know one of them may say so.
 [allowed_warnings]
-quartus = ['^Warning \(10335\): Unrecognized synthesis attribute "(async_reg|shreg_extract|syn_srlstyle|syn_useioff)"']
+quartus = ['^Warning \(10335\): Unrecognized synthesis attribute "(async_reg|shreg_extract|iob|syn_srlstyle|syn_useioff)"']
 
 [[cases]]
 name = "delay_shift_reg_32x8"
@@ -702,6 +702,129 @@ no_shift_register = true
 no_warnings = ["tools/synth/fixtures/lm_synth_cdc_fixture.vhd"]
 chains = [{ label = "bit", signals = ["s_bit_lmcdc_s1", "s_bit_lmcdc_sn"], registers = 2 }]
 constraints = ["tools/synth/fixtures/lm_synth_cdc_fixture.vhd"]
+
+# ---------------------------------------------------------------------------
+# lm_util_cdc units with the LogiMentor CDC constraint files (constraints/).
+# constraint_files = true loads the file of each vendor: the procedural
+# Vivado and Quartus files as one item (checks constraint:lm_util_cdc:file:
+# applied and :log, the exact list of constraints the file applies, given
+# by constraint_log), the Libero and Diamond templates filled in for the
+# case clocks with the sections of constraint_roles (checks per command, as
+# for the examples above). Every case with chains also checks
+# chains:no_io_register: no synchronizer stage in an I/O register.
+# ---------------------------------------------------------------------------
+
+[[cases]]
+name = "cdc_bits"
+entity = "lm_synth_cdc_bits"
+category = "cdc"
+description = "lm_util_cdc_bits between two unrelated clocks: four bits from a consumer launch register (two stages) and one input pin (three stages), outputs on pins, with the LogiMentor CDC constraint files."
+tags = ["cdc", "constraints", "cdc-bits"]
+extra_files = ["tools/synth/fixtures/lm_synth_cdc_bits.vhd"]
+ports = [
+  "clk_a_i : in std_logic",
+  "clk_b_i : in std_logic",
+  "data_a_i : in std_logic_vector(3 downto 0)",
+  "bit_i : in std_logic",
+  "data_b_o : out std_logic_vector(3 downto 0)",
+  "bit_b_o : out std_logic",
+]
+clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
+no_shift_register = true
+no_warnings = ["tools/synth/fixtures/lm_synth_cdc_bits.vhd", "src/lm_util_cdc_bits.vhd"]
+chains = [{ label = "data", signals = ["s_data_lmcdc_s1", "s_data_lmcdc_sn"], registers = 11 }]
+lpf_lines = ["BLOCK RESETPATHS;", "BLOCK ASYNCPATHS;"]
+constraint_files = true
+constraint_roles = ["s1"]
+
+[cases.constraint_log]
+vivado = [
+  "set_max_delay -datapath_only 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4",
+  "set_bus_skew 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4",
+]
+quartus = [
+  "set_max_delay 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4",
+  "set_min_delay 0.000 clk_clk_a_i->clk_clk_b_i from=4 to=4",
+  "set_max_skew 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4",
+]
+
+[[cases]]
+name = "cdc_reset"
+entity = "lm_synth_cdc_reset"
+category = "cdc"
+description = "Two lm_util_cdc_reset instances in clk_b_i, cleared by an input pin (two stages, output also on a pin) and by a register of the unrelated clock clk_a_i (three stages), with the LogiMentor CDC constraint files. Diamond needs no preference: the pin path is not timed under BLOCK ASYNCPATHS and the clk_a_i path is between unrelated clocks; the paths between the stages and the recovery paths stay timed. GSR inference is off on Diamond: otherwise Map may move the clear of one synchronizer onto the GSR network, which TRACE does not time either."
+tags = ["cdc", "reset", "constraints", "cdc-reset"]
+extra_files = ["tools/synth/fixtures/lm_synth_cdc_reset.vhd"]
+ports = [
+  "clk_a_i : in std_logic",
+  "clk_b_i : in std_logic",
+  "arst_n_i : in std_logic",
+  "din_a_i : in std_logic",
+  "din_b_i : in std_logic",
+  "q_pad_o : out std_logic",
+  "q_reg_o : out std_logic",
+  "rst_pad_n_o : out std_logic",
+]
+clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
+no_shift_register = true
+no_warnings = ["tools/synth/fixtures/lm_synth_cdc_reset.vhd", "src/lm_util_cdc_reset.vhd"]
+chains = [{ label = "rst", signals = ["s_rst_lmcdc_rst"], registers = 5 }]
+diamond_strategy = { map_infer_gsr = false, lse_force_gsr = "No" }
+lpf_lines = ["BLOCK RESETPATHS;", "BLOCK ASYNCPATHS;"]
+constraint_files = true
+constraint_roles = ["rst"]
+timing_untimed = [
+  { label = "pad_to_rst", from = "arst_n_i", to = "*_lmcdc_rst*", because = "asyncpaths" },
+  { label = "clk_a_to_rst", from = "*s_a_q*", to = "*_lmcdc_rst*", because = "unrelated", clocks = ["clk_a_i", "clk_b_i"] },
+]
+timing_timed = [
+  { label = "pad_rst_stages", from = "*inst_pad*_lmcdc_rst*", to = "*inst_pad*_lmcdc_rst*" },
+  { label = "reg_rst_stages", from = "*inst_reg*_lmcdc_rst*", to = "*inst_reg*_lmcdc_rst*" },
+  { label = "pad_rst_recovery", from = "*inst_pad*_lmcdc_rst*", to = "*s_p_q*" },
+  { label = "reg_rst_recovery", from = "*inst_reg*_lmcdc_rst*", to = "*s_r_q*" },
+]
+
+[cases.constraint_log]
+vivado = ["set_false_path to=5"]
+quartus = ["set_false_path to=5"]
+
+[[cases]]
+name = "cdc_reset_related_block_from"
+entity = "lm_synth_cdc_reset"
+category = "cdc"
+description = "lm_util_cdc_reset cleared by a register of a related clock (CLKSKEWDIFF), with the related-clocks recipe of constraints/diamond/lm_util_cdc.lpf for the consumer's reset source s_a_q: BLOCK PATH FROM CELL \"*s_a_q*\" TO CELL \"*_lmcdc_rst*\". The BLOCK removes only the assertion path from s_a_q; the paths between the stages and the recovery paths stay timed."
+tags = ["cdc", "reset", "diamond", "cdc-reset"]
+tools = ["diamond"]
+extra_files = ["tools/synth/fixtures/lm_synth_cdc_reset.vhd"]
+ports = [
+  "clk_a_i : in std_logic",
+  "clk_b_i : in std_logic",
+  "arst_n_i : in std_logic",
+  "din_a_i : in std_logic",
+  "din_b_i : in std_logic",
+  "q_pad_o : out std_logic",
+  "q_reg_o : out std_logic",
+  "rst_pad_n_o : out std_logic",
+]
+clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
+diamond_strategy = { map_infer_gsr = false, lse_force_gsr = "No" }
+lpf_lines = [
+  "BLOCK RESETPATHS;",
+  "BLOCK ASYNCPATHS;",
+  "CLKSKEWDIFF CLKPORT \"clk_a_i\" CLKPORT \"clk_b_i\" 0.000000 ns;",
+  "BLOCK PATH FROM CELL \"*s_a_q*\" TO CELL \"*_lmcdc_rst*\";",
+]
+timing_untimed = [
+  { label = "pad_to_rst", from = "arst_n_i", to = "*_lmcdc_rst*", because = "asyncpaths" },
+  { label = "clk_a_to_rst", from = "*s_a_q*", to = "*_lmcdc_rst*", because = "blocked" },
+]
+timing_timed = [
+  { label = "pad_rst_stages", from = "*inst_pad*_lmcdc_rst*", to = "*inst_pad*_lmcdc_rst*" },
+  { label = "reg_rst_stages", from = "*inst_reg*_lmcdc_rst*", to = "*inst_reg*_lmcdc_rst*" },
+  { label = "pad_rst_recovery", from = "*inst_pad*_lmcdc_rst*", to = "*s_p_q*" },
+  { label = "reg_rst_recovery", from = "*inst_reg*_lmcdc_rst*", to = "*s_r_q*" },
+]
+preference_checks = [{ label = "block_from_source", preference = "BLOCK PATH FROM CELL \"*s_a_q*\" TO CELL \"*_lmcdc_rst*\";", scored = "positive" }]
 
 # ---------------------------------------------------------------------------
 # Negative cases: each declares the complete set of checks expected to fail

@@ -1584,3 +1584,27 @@ class IoRegisterTest(unittest.TestCase):
             for text in (rows.format(used=0) * 2, rows.format(used=0).rsplit("| -- Enable", 1)[0]):
                 path.write_text(text, encoding="utf-8")
                 self.assertTrue(rv.libero_io_registers(case_dir, "top")[1].startswith("LM_ERROR"))
+
+
+class CdcCaseTest(unittest.TestCase):
+    """The synthesis cases of the lm_util_cdc units."""
+
+    def test_diamond_reset_recipe_matches_the_fixture_case(self) -> None:
+        text = rv.rel_to_repo(rv.CONSTRAINT_FILES["diamond"]).read_text(encoding="utf-8")
+        recipe = 'BLOCK PATH FROM CELL "<consumer reset source>" TO CELL "*_lmcdc_rst*";'
+        self.assertIn(f"# {recipe}\n", text)
+        case = CASES["cdc_reset_related_block_from"]
+        self.assertIn(recipe.replace("<consumer reset source>", "*s_a_q*"), case.options["lpf_lines"])
+        self.assertEqual(case.options["preference_checks"][0]["scored"], "positive")
+
+    def test_every_cdc_case_checks_the_constraint_files_and_io_registers(self) -> None:
+        for name in ("cdc_bits", "cdc_reset"):
+            case = CASES[name]
+            self.assertTrue(case.constraint_files, name)
+            for tool in ("vivado", "quartus", "libero", "diamond"):
+                names = rv.expected_check_names(case, tool)
+                self.assertIn(rv.NO_IO_REGISTER, names, (name, tool))
+                self.assertTrue(any(check.startswith("constraint:lm_util_cdc:") for check in names) or tool == "diamond", (name, tool))
+            # no expected failure: the units must pass every check on every tool
+            self.assertEqual(case.options.get("expect_failed_checks", {}), {}, name)
+        self.assertEqual(rv.template_commands(CASES["cdc_reset"], "diamond"), [])
