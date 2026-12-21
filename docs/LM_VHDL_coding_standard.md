@@ -96,6 +96,41 @@ The goal is to produce readable, consistent, review-friendly VHDL with predictab
   | `std_ulogic_vector` and `std_logic_vector` used interchangeably | `std_logic_vector` only (R10) |
   | `to_string`, `to_hstring`, `context` declarations, `/* */` comments | Testbenches only; in RTL, `--` comments and the `lm_util_pkg` string helpers |
 
+### 3.2 Clock Domain Crossing Rules
+
+These rules let a unit be copied and renamed into another library while one
+constraint file per vendor keeps covering every crossing. They apply to the
+`lm_util_cdc_*` units and to any design that uses their constraint files
+(`constraints/` of lm_util).
+
+* **R150** Every register of a clock-domain crossing carries exactly one reserved name token, as the suffix of its signal name `s_<name>_lmcdc_<role>`:
+
+  | Token | Register |
+  | --- | --- |
+  | `_lmcdc_src` | Launch register in the source domain. |
+  | `_lmcdc_s1` | First synchronizer stage: its D input comes from another clock domain. |
+  | `_lmcdc_sn` | Further synchronizer stages after `_lmcdc_s1`. |
+  | `_lmcdc_dst` | Multi-bit capture register in the destination domain, loaded with an enable from a synchronized control. |
+  | `_lmcdc_rst` | Reset-synchronizer stages: their asynchronous clear or preset comes from another domain or a pad. |
+
+  No other signal of a design that uses the CDC constraint files may contain `_lmcdc_`.
+* **R151** Copying and renaming a CDC unit changes only library, entity, file, architecture and instance names. Token signals keep their names, roles and attributes. Token registers are plain signals (`std_logic`, `std_logic_vector` or an array of `std_logic_vector`), never record fields or ports.
+* **R152** Every token register carries the complete attribute set of its role, written in the source as VHDL attributes; each tool reads the ones it knows and ignores the others. The declarations are the same in every unit and `tools/check_cdc_attrs.py` checks in CI that every token signal of `src/lm_util_cdc_*.vhd` has exactly the set of its role:
+
+  | Role | Vivado | Quartus (`altera_attribute`) | Synplify Pro and LSE |
+  | --- | --- | --- | --- |
+  | `_lmcdc_s1` | `async_reg "TRUE"`, `shreg_extract "no"`, `iob "FALSE"` | `SYNCHRONIZER_IDENTIFICATION FORCED`, `AUTO_SHIFT_REGISTER_RECOGNITION OFF`, `DONT_MERGE_REGISTER ON`, `PRESERVE_REGISTER ON` | `syn_preserve true`, `syn_srlstyle "registers"`, `syn_allow_retiming false`, `syn_replicate false`, `syn_useioff false` |
+  | `_lmcdc_sn` | as `_lmcdc_s1` | as `_lmcdc_s1` without `SYNCHRONIZER_IDENTIFICATION` | as `_lmcdc_s1` |
+  | `_lmcdc_rst` | as `_lmcdc_s1` | as `_lmcdc_s1` with `SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS` | as `_lmcdc_s1` |
+  | `_lmcdc_src` | `keep "TRUE"` | `DONT_MERGE_REGISTER ON`, `PRESERVE_REGISTER ON` | `syn_preserve true`, `syn_allow_retiming false`, `syn_replicate false` |
+  | `_lmcdc_dst` | none (never `keep`, R154) | `DONT_MERGE_REGISTER ON`, `PRESERVE_REGISTER ON` | `syn_preserve true`, `syn_allow_retiming false`, `syn_replicate false` |
+
+  `SYNCHRONIZER_IDENTIFICATION FORCED` goes on the first stage only: on every stage, Quartus reports each later stage as a chain of its own. `iob "FALSE"` and `syn_useioff false` keep the stages out of I/O registers, also when a stage drives or is driven by a top-level port.
+* **R153** CDC constraints select registers only by token (Vivado also by `ASYNC_REG` for the synchronizer stages), never by library, entity, instance, `REF_NAME` or `SCOPED_TO_REF`. Every crossing gets a bounded maximum delay of min(T_src, T_dst) from `_lmcdc_src` that ignores the clock skew: Vivado `set_max_delay -datapath_only`; Quartus `set_max_delay` with `set_min_delay 0`; Libero `set_max_delay` and `set_min_delay 0` with `-ignore_clock_latency`; Diamond `MAXDELAY ... MIN 0 ns DATAPATH_ONLY`. A multi-bit crossing also gets a skew bound per instance (Vivado `set_bus_skew`, Quartus `set_max_skew`); Libero and Diamond have no register-to-register skew constraint, and their [0, min(T)] window bounds the skew to min(T), a conservative bound. No false path, no `set_clock_groups` and no other cut between two domains with `_lmcdc_` crossings: Vivado and Quartus let the cut override the bounded delays without an error. The single exception is the assertion of a reset synchronizer: a false path to the asynchronous clear or preset pins of the `_lmcdc_rst` stages, never from their outputs, so that the recovery and removal paths from the last stage stay timed. Diamond needs no preference for it (`BLOCK ASYNCPATHS` in the project LPF, unrelated clocks); with related clocks the consumer blocks only its own reset source: `BLOCK PATH FROM CELL "<reset source>" TO CELL "*_lmcdc_rst*";`.
+* **R154** The D input of every `_lmcdc_s1` and `_lmcdc_dst` register is driven directly by an `_lmcdc_src` register of the source domain, with no combinational logic in between. The one exception is an asynchronous signal from outside the FPGA: an input pin may drive an `_lmcdc_s1` register directly (it has no clock, so no delay constraint applies). Every launch register carries `_lmcdc_src` and its attribute set, including Vivado `keep "TRUE"`, which stops Vivado from merging equal launch registers of different instances. `keep` never goes on `_lmcdc_dst`: Vivado then moves the capture enable into a LUT on the D input. `lm_util_cdc_bits` has no launch register of its own: the consumer provides it, named and attributed as above.
+* **R155** The token contract is stable across versions: a token never changes its role and a role never changes its constraint, so units copied from lm_util at different commits share one constraint file per vendor in the same design. New roles may be added; a copied unit records the origin commit in its header.
+* **R156** A design uses exactly one LogiMentor CDC constraint file per vendor, the newest among its copied units, even when several IPs embed `lm_util_cdc_*` units. A second copy duplicates or overrides the exceptions; Diamond scores overlapping preferences only under the last one and reports 0 items for the others.
+
 ---
 
 ## 4. Additional Mandatory Conventions
@@ -160,6 +195,7 @@ The goal is to produce readable, consistent, review-friendly VHDL with predictab
 * Single-bit signals shall use synchronizer flip-flops.
 * Multi-bit signals shall use proper handshakes or FIFOs.
 * Reset domain assumptions shall be clearly documented and respected.
+* Crossings follow the CDC rules R150 to R156 (section 3.2): use the `lm_util_cdc_*` units and the constraint files of lm_util instead of hand-written synchronizers and per-instance constraints.
 
 ### 4.8 Assertions and Defensive Coding
 
