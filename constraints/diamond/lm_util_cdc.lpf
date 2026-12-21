@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# LogiMentor CDC preferences for Lattice Diamond (TRACE): template for the
+# lm_util_cdc_* units and their renamed copies (coding standard R150 to
+# R156, constraints/README.md).
+#
+# Use exactly one LogiMentor CDC preference file per design, the newest
+# among the copied units: when two preferences cover the same paths, TRACE
+# scores only the last one and reports 0 items for the others. The cells
+# are selected by their _lmcdc_ name tokens only, never by library, entity
+# or instance names. The LPF has no procedural form, so the values are set
+# by the consumer:
+#
+#  1. Keep the sections of the roles that the design uses (constraints/
+#     README.md lists the roles of each lm_util_cdc unit) and delete the
+#     others.
+#  2. Replace <max_delay_ns> with the smallest min(T_src, T_dst) of the
+#     crossings of the section.
+#
+# Diamond has no register-to-register skew preference: the window
+# [0, max_delay] bounds the skew between the bits of a group to
+# <max_delay_ns>, a conservative bound for Gray and handshake transfers.
+# MIN must come before DATAPATH_ONLY. No BLOCK may cut a clock pair with
+# _lmcdc_ crossings.
+#
+# The project LPF must contain BLOCK ASYNCPATHS (the default of a new
+# Diamond project): without it, LSE times the path from a reset pad into
+# the _lmcdc_rst stages.
+#
+# Add the file to the implementation next to the project LPF (Diamond reads
+# every LPF of the implementation), or copy its preferences into the
+# project LPF. Lines between "# lmcdc section: <role>" and "# lmcdc section
+# end" belong to that role; tools/synth/run_vendor_synth.py fills in the
+# placeholders the same way for its test cases.
+
+# lmcdc section: s1
+MAXDELAY FROM CELL "*_lmcdc_src*" TO CELL "*_lmcdc_s1*" <max_delay_ns> ns MIN 0.000000 ns DATAPATH_ONLY;
+# lmcdc section end
+
+# lmcdc section: dst
+MAXDELAY FROM CELL "*_lmcdc_src*" TO CELL "*_lmcdc_dst*" <max_delay_ns> ns MIN 0.000000 ns DATAPATH_ONLY;
+# lmcdc section end
+
+# lmcdc section: rst
+# Reset synchronizers need no preference: with BLOCK ASYNCPATHS a reset pad
+# is not timed, and TRACE does not time paths between unrelated clocks.
+# When the reset source is a register of a clock related to the clock of
+# the synchronizer (same source, CLKSKEWDIFF or a PLL), TRACE times the
+# assertion path into the first stage. Block it from the consumer's own
+# reset source only, never with BLOCK PATH TO CELL "*_lmcdc_rst*" alone,
+# which also removes the paths between the stages:
+# BLOCK PATH FROM CELL "<consumer reset source>" TO CELL "*_lmcdc_rst*";
+# lmcdc section end
