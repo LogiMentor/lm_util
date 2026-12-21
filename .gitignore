@@ -25,3 +25,6 @@ quartus*.log
 
 # Local vendor synthesis configuration
 tools/synth/local.toml
+
+# Local simulator selection
+tools/local_tools.toml

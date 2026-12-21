@@ -1,0 +1,1179 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""Tests of the vendor synthesis runner logic (tools/synth/run_vendor_synth.py).
+
+No vendor tool is needed: the tests feed the evaluator with check lines and
+reports like those the tools produce. Run with:
+python -m unittest discover -s tools/tests
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "synth"))
+
+import run_vendor_synth as rv  # noqa: E402
+
+
+CASES = {case.name: case for case in rv.load_cases(rv.load_toml(rv.DEFAULT_CASES))}
+
+
+def target(tool: str, **options: object) -> rv.Target:
+    return rv.Target(name=f"test-{tool}", tool=tool, executable=tool, enabled=True, options=dict(options))
+
+
+DIAMOND_SYNPLIFY = target("diamond", synthesis="synplify")
+LIBERO = target("libero")
+DIAMOND_LSE = target("diamond", synthesis="lse")
+QUARTUS = target("quartus")
+VIVADO = target("vivado")
+
+
+def parse(lines: list[str]) -> list[tuple[str, str, str]]:
+    checks = []
+    for line in lines:
+        _, status, name, *rest = line.split(" ", 3)
+        checks.append((status, name, rest[0] if rest else ""))
+    return checks
+
+
+def judge(case_name: str, tgt: rv.Target, lines: list[str], ignore_expected: bool = False) -> tuple[str, str]:
+    case = CASES[case_name]
+    status, message, _ = rv.judge_checks(case, rv.target_keys(tgt), rv.expected_check_names(case, tgt.tool), parse(lines), ignore_expected)
+    return status, message
+
+
+def check_lines(case_name: str, tool: str, overrides: dict[str, str]) -> list[str]:
+    """Every expected check of a case as PASS, except the given name -> 'FAIL detail' overrides."""
+    lines = []
+    for name in rv.expected_check_names(CASES[case_name], tool):
+        status, _, detail = overrides.get(name, "PASS ok").partition(" ")
+        lines.append(f"LM_CHECK {status} {name} {detail}")
+    return lines
+
+
+class ReviewFalsePassTest(unittest.TestCase):
+    """The four synthetic reports of the closure review that used to pass."""
+
+    def test_ccd_resync_2ff_extra_failures(self) -> None:
+        lines = check_lines(
+            "ccd_resync_2ff",
+            "diamond",
+            {
+                "chain:din_meta:count": "FAIL expected=2 found=3",
+                "chain:din_meta:cell_type": "FAIL " + REAL["ccd_resync_2ff"],
+                "no_shift_register": "FAIL used=SLICEs as RAM=1",
+            },
+        )
+        status, message = judge("ccd_resync_2ff", DIAMOND_SYNPLIFY, lines)
+        self.assertEqual(status, "failed")
+        self.assertIn("unexpected failing checks: chain:din_meta:count", message)
+        self.assertIn("no_shift_register", message)
+
+    def test_neg_cdc_fixture_clock_groups_without_overrides(self) -> None:
+        # Quartus reports no exceptions and zero overrides
+        lines = check_lines(
+            "neg_cdc_fixture_clock_groups",
+            "quartus",
+            {
+                "constraints:listed": "FAIL expected=4 listed=0 rows=",
+                "constraints:valid": "FAIL invalid=",
+                "constraints:not_overridden": "FAIL overridden=0 rows=",
+                "constraints:max_skew_reported": "FAIL report=empty rows=0",
+            },
+        )
+        status, message = judge("neg_cdc_fixture_clock_groups", QUARTUS, lines)
+        self.assertEqual(status, "failed")
+        self.assertIn("unexpected failing checks", message)
+        lines = check_lines(
+            "neg_cdc_fixture_clock_groups",
+            "quartus",
+            {"constraints:not_overridden": "FAIL overridden=0 rows=", "constraints:max_skew_reported": "FAIL report=empty rows=0"},
+        )
+        status, message = judge("neg_cdc_fixture_clock_groups", QUARTUS, lines)
+        self.assertEqual(status, "failed")
+        self.assertIn("lack the evidence", message)
+
+    def test_neg_cdc_fixture_lpf_overlap_preference_absent(self) -> None:
+        lines = check_lines(
+            "neg_cdc_fixture_lpf_overlap",
+            "diamond",
+            {
+                "constraint:lm_synth_cdc_fixture:1:applied": "FAIL preference not in the TRACE report",
+                "constraint:lm_synth_cdc_fixture:1:scored": "FAIL items_scored=none",
+            },
+        )
+        for tgt in (DIAMOND_SYNPLIFY, DIAMOND_LSE):
+            status, message = judge("neg_cdc_fixture_lpf_overlap", tgt, lines)
+            self.assertEqual(status, "failed")
+        lines = check_lines("neg_cdc_fixture_lpf_overlap", "diamond", {"constraint:lm_synth_cdc_fixture:1:scored": "FAIL items_scored=none"})
+        status, message = judge("neg_cdc_fixture_lpf_overlap", DIAMOND_LSE, lines)
+        self.assertEqual(status, "failed")
+        self.assertIn("lack the evidence", message)
+
+    def test_diamond_rst_related_block_cell_recovery_failures(self) -> None:
+        lines = check_lines(
+            "diamond_rst_related_block_cell",
+            "diamond",
+            {
+                "timing:timed:rst_stages": "FAIL timed_paths=0",
+                "timing:timed:pad_rst_stages": "FAIL timed_paths=0",
+                "timing:timed:rst_recovery": "FAIL timed_paths=0",
+                "timing:timed:pad_rst_recovery": "FAIL timed_paths=0",
+            },
+        )
+        status, message = judge("diamond_rst_related_block_cell", DIAMOND_SYNPLIFY, lines)
+        self.assertEqual(status, "failed")
+        self.assertIn("unexpected failing checks: timing:timed:rst_recovery", message)
+
+
+# Failing details as the reference campaign reported them
+REAL = {
+    "ccd_resync_2ff": "not_slice_ff=ccd_din_o_MGIOL/inst_dut_s_din_metaio[1](FD1P3DX,io_logic),"
+    "ccd_din_i_MGIOL/inst_dut_s_din_metaio[0](IFS1P3DX,io_logic)",
+    "ccd_resync_4ff": "not_slice_ff=ccd_din_o_MGIOL/inst_dut_s_din_metaio[3](FD1P3DX,io_logic),"
+    "ccd_din_i_MGIOL/inst_dut_s_din_metaio[0](IFS1P3DX,io_logic)",
+}
+QUARTUS_CG_ROWS = " | ".join(
+    f"Fully overridden: {command} [get_registers {{*_lmcdc_src*}}] -> [get_registers {{*_lmcdc_{to}*}}]"
+    for to in ("s1", "dst")
+    for command in ("set_max_delay", "set_min_delay")
+)
+REAL_OUTCOMES = [
+    ("ccd_resync_2ff", DIAMOND_SYNPLIFY, {"chain:din_meta:cell_type": REAL["ccd_resync_2ff"]}),
+    ("ccd_resync_4ff", DIAMOND_SYNPLIFY, {"chain:din_meta:cell_type": REAL["ccd_resync_4ff"]}),
+    ("neg_cdc_fixture_clock_groups", QUARTUS, {
+        "constraints:not_overridden": f"overridden=4 rows={QUARTUS_CG_ROWS}",
+        "constraints:max_skew_reported": "report=empty rows=0",
+    }),
+    ("neg_cdc_fixture_lpf_overlap", DIAMOND_LSE, {"constraint:lm_synth_cdc_fixture:1:scored": "items_scored=0,1"}),
+    ("diamond_rst_related_block_cell", DIAMOND_LSE, {"timing:timed:rst_stages": "timed_paths=0", "timing:timed:pad_rst_stages": "timed_paths=0"}),
+    ("diamond_rst_related", DIAMOND_LSE, {"timing:untimed:clk_a_to_rst": "timed_paths=1 first=inst_dut/s_a_q_28->inst_dut/s_r_lmcdc_rst_i1"}),
+    ("neg_chain_no_attr", DIAMOND_SYNPLIFY, {
+        "chain:din_meta:count": "expected=8 found=7",
+        "chain:din_meta:cell_type": "not_slice_ff=ccd_din_i_MGIOL/inst_dut_s_din_metaio[0](IFS1P3DX,io_logic)",
+    }),
+    ("neg_chain_renamed", QUARTUS, {
+        "chain:din_meta:count": "expected=2 found=0",
+        "chain:din_meta:synchronizer": "identified=0 not_user_specified=",
+        "constraint:lm_util_ccd_resync:1:objects": "empty=get_registers {*s_din_meta[0]}",
+        "constraints:listed": "expected=1 listed=0 rows=",
+        "constraints:valid": "invalid=",
+        "constraints:not_overridden": "overridden=0 rows=",
+        "constraints:not_ignored": "ignored=set_false_path -to [get_registers {*s_din_meta[0]}]",
+    }),
+    ("neg_lfsr_registers_warning", QUARTUS, {
+        "registers": "expected=8 found=16",
+        "no_warnings": "warnings=4 allowed=0 ids=10492,10492,10492,10631 first=Warning (10492): VHDL Process Statement warning",
+    }),
+]
+
+
+class EvaluationTest(unittest.TestCase):
+    def test_real_outcomes_pass(self) -> None:
+        for name, tgt, details in REAL_OUTCOMES:
+            with self.subTest(case=name, tool=rv.target_flavor(tgt)):
+                overrides = {check: f"FAIL {detail}" for check, detail in details.items()}
+                status, message = judge(name, tgt, check_lines(name, tgt.tool, overrides))
+                self.assertEqual(status, "passed", message)
+
+    def test_unrelated_failure_substituted_for_each_expected_one(self) -> None:
+        """Every declared failure, given an unrelated detail, fails the case (no name-only allowance)."""
+        for name, tgt, details in REAL_OUTCOMES:
+            for check in details:
+                with self.subTest(case=name, tool=rv.target_flavor(tgt), check=check):
+                    overrides = {other: f"FAIL {detail}" for other, detail in details.items()}
+                    overrides[check] = "FAIL expected=8 found=9 unrelated"
+                    status, message = judge(name, tgt, check_lines(name, tgt.tool, overrides))
+                    self.assertEqual(status, "failed")
+                    self.assertIn(check, message)
+                    self.assertIn("lack the evidence", message)
+
+    def test_every_declared_expectation_is_exact(self) -> None:
+        """For every case and tool of cases.toml: an unrelated detail and an extra failure both fail the case."""
+        for case in CASES.values():
+            table = case.options.get("expect_failed_checks", {})
+            for key in table:
+                tgt = {
+                    "vivado": VIVADO, "quartus": QUARTUS, "libero": LIBERO,
+                    "diamond": DIAMOND_SYNPLIFY, "diamond_synplify": DIAMOND_SYNPLIFY, "diamond_lse": DIAMOND_LSE,
+                }[key]
+                expected = case.expected_failures(rv.target_keys(tgt))
+                for check in expected:
+                    with self.subTest(case=case.name, tool=key, check=check):
+                        overrides = {name: "FAIL LM_UNRELATED" for name in expected}
+                        status, message = judge(case.name, tgt, check_lines(case.name, tgt.tool, overrides))
+                        self.assertEqual(status, "failed")
+                        self.assertIn(check, message)
+                names = rv.expected_check_names(case, tgt.tool)
+                undeclared = [name for name in names if name not in expected]
+                if undeclared:
+                    with self.subTest(case=case.name, tool=key, extra=undeclared[0]):
+                        overrides = {name: "FAIL x" for name in expected}
+                        overrides[undeclared[0]] = "FAIL expected=1 found=0"
+                        status, message = judge(case.name, tgt, check_lines(case.name, tgt.tool, overrides))
+                        self.assertEqual(status, "failed")
+                        self.assertIn(undeclared[0], message)
+
+    def test_partial_evidence_rejected(self) -> None:
+        """A detail that contains the evidence but more besides does not match (whole-detail match)."""
+        extra = REAL["ccd_resync_4ff"] + ",ccd_din_o_MGIOL/inst_dut_s_din_metaio[2](FD1P3DX,io_logic)"
+        status, message = judge("ccd_resync_4ff", DIAMOND_SYNPLIFY, check_lines("ccd_resync_4ff", "diamond", {"chain:din_meta:cell_type": f"FAIL {extra}"}))
+        self.assertEqual(status, "failed")
+        self.assertIn("lack the evidence", message)
+        partial = f"overridden=4 rows={QUARTUS_CG_ROWS}".replace("Fully overridden: set_min_delay", "Partially overridden: set_min_delay", 1)
+        lines = check_lines(
+            "neg_cdc_fixture_clock_groups", "quartus",
+            {"constraints:not_overridden": f"FAIL {partial}", "constraints:max_skew_reported": "FAIL report=empty rows=0"},
+        )
+        self.assertEqual(judge("neg_cdc_fixture_clock_groups", QUARTUS, lines)[0], "failed")
+        lines = check_lines(
+            "neg_lfsr_registers_warning", "quartus",
+            {"registers": "FAIL expected=8 found=0", "no_warnings": "FAIL warnings=1 allowed=0 ids=12345 first=lm_synth_neg_lfsr.vhd"},
+        )
+        status, message = judge("neg_lfsr_registers_warning", QUARTUS, lines)
+        self.assertEqual(status, "failed")
+        self.assertIn("registers", message)
+        self.assertIn("no_warnings", message)
+
+    def test_expected_failure_must_fail(self) -> None:
+        status, message = judge("neg_cdc_fixture_lpf_overlap", DIAMOND_LSE, check_lines("neg_cdc_fixture_lpf_overlap", "diamond", {}))
+        self.assertEqual(status, "failed")
+        self.assertIn("expected failing checks passed", message)
+
+    def test_lm_error_missing_and_duplicate_checks_fail(self) -> None:
+        lines = check_lines("ccd_resync_2ff", "diamond", {"chain:din_meta:count": "FAIL LM_ERROR: ldbanno netlist is empty: x"})
+        self.assertEqual(judge("ccd_resync_2ff", DIAMOND_SYNPLIFY, lines)[0], "failed")
+        lines = check_lines("ccd_resync_2ff", "diamond", {})[1:]
+        status, message = judge("ccd_resync_2ff", DIAMOND_SYNPLIFY, lines)
+        self.assertEqual(status, "failed")
+        self.assertIn("incomplete", message)
+        lines = check_lines("lfsr_8", "quartus", {})
+        status, message = judge("lfsr_8", QUARTUS, lines + lines[:1])
+        self.assertEqual(status, "failed")
+        self.assertIn("twice", message)
+
+    def test_ignore_expected_reports_every_failure(self) -> None:
+        lines = check_lines("neg_cdc_fixture_lpf_overlap", "diamond", {"constraint:lm_synth_cdc_fixture:1:scored": "FAIL items_scored=0,1"})
+        self.assertEqual(judge("neg_cdc_fixture_lpf_overlap", DIAMOND_LSE, lines, ignore_expected=True)[0], "failed")
+
+    def test_expectations_are_validated(self) -> None:
+        with self.assertRaisesRegex(ValueError, "regex of its expected detail"):
+            rv.validate_expectations("x", {"expect_failed_checks": {"vivado": ["registers"]}})
+        with self.assertRaisesRegex(ValueError, "unknown tool key"):
+            rv.validate_expectations("x", {"expect_failed_checks": {"modelsim": {"registers": "x"}}})
+        with self.assertRaisesRegex(ValueError, "invalid regex"):
+            rv.validate_expectations("x", {"expect_failed_checks": {"vivado": {"registers": "("}}})
+        with self.assertRaisesRegex(ValueError, "allow_failed_checks is not supported"):
+            rv.validate_expectations("x", {"allow_failed_checks": {"vivado": ["registers"]}})
+        with self.assertRaisesRegex(ValueError, "invalidates"):
+            rv.validate_expectations("x", {"test_corrupt": {"report": "a.rpt", "mode": "empty"}, "expect_error": "LM_ERROR: x"})
+        with self.assertRaisesRegex(ValueError, "expect_error"):
+            rv.validate_expectations("x", {"test_corrupt": {"report": "a.rpt", "mode": "empty", "invalidates": ["registers"]}})
+        with self.assertRaisesRegex(ValueError, "expect_tool_errors"):
+            rv.validate_expectations("x", {"expect_error": "Error: SDC0021"})
+        for status in (None, 0, 137, True):
+            with self.subTest(status=status), self.assertRaisesRegex(ValueError, "expect_tool_status"):
+                options = {"expect_tool_errors": ["Error: x"]}
+                if status is not None:
+                    options["expect_tool_status"] = status
+                rv.validate_expectations("x", options)
+        with self.assertRaisesRegex(ValueError, "expect_tool_status needs expect_tool_errors"):
+            rv.validate_expectations("x", {"expect_tool_status": 1})
+
+    def test_unknown_check_name_in_expectation(self) -> None:
+        case = rv.SynthCase(
+            name="t", entity="e", category="c", generics={}, ports=[], tags=[], description="",
+            options={"registers": 1, "expect_passed_checks": {"vivado": ["regsiters"]}},
+        )
+        status, message, _ = rv.judge_checks(case, ["vivado"], ["registers"], [("PASS", "registers", "expected=1 found=1")], False)
+        self.assertEqual(status, "failed")
+        self.assertIn("does not report: regsiters", message)
+
+    def test_every_case_has_checks_on_its_tools(self) -> None:
+        for case in CASES.values():
+            for tool in rv.TOOL_KINDS:
+                if case.options.get("tools") and not ({tool, f"{tool}_synplify", f"{tool}_lse"} & set(case.options["tools"])):
+                    continue
+                if case.has_checks:
+                    with self.subTest(case=case.name, tool=tool):
+                        self.assertTrue(rv.expected_check_names(case, tool))
+
+    def test_expected_failures_are_explained(self) -> None:
+        """Every case with expected failures says why in its description (written to case.json)."""
+        for case in CASES.values():
+            if case.options.get("expect_failed_checks"):
+                with self.subTest(case=case.name):
+                    self.assertGreater(len(case.description), 120, case.description)
+
+
+def corrupt_lines(case_name: str, tool: str, error: str, overrides: dict[str, str] | None = None) -> list[str]:
+    """Check lines of a corruption case: the invalidated checks report the error, the others pass."""
+    case = CASES[case_name]
+    values = {name: f"FAIL {error}: report" for name in case.invalidated_checks}
+    values.update(overrides or {})
+    return check_lines(case_name, tool, values)
+
+
+class CorruptionTest(unittest.TestCase):
+    """Negative report cases: the five reproductions of the re-review."""
+
+    def test_expected_corruption_passes(self) -> None:
+        for name, tgt in (
+            ("neg_report_vivado_log_truncated", VIVADO),
+            ("neg_report_trace_truncated", DIAMOND_LSE),
+            ("neg_report_smarttime_missing", LIBERO),
+            ("neg_report_netlist", VIVADO),
+        ):
+            with self.subTest(case=name):
+                status, message = judge(name, tgt, corrupt_lines(name, tgt.tool, CASES[name].expected_error))
+                self.assertEqual(status, "passed", message)
+                self.assertIn("negative case", message)
+
+    def test_vivado_log_truncated_with_wrong_register_count(self) -> None:
+        lines = corrupt_lines("neg_report_vivado_log_truncated", "vivado", "LM_ERROR: Vivado log is truncated", {"registers": "FAIL expected=8 found=0"})
+        status, message = judge("neg_report_vivado_log_truncated", VIVADO, lines)
+        self.assertEqual(status, "failed")
+        self.assertIn("unexpected failing checks: registers", message)
+
+    def test_vivado_log_truncated_with_register_check_missing(self) -> None:
+        lines = [line for line in corrupt_lines("neg_report_vivado_log_truncated", "vivado", "LM_ERROR: Vivado log is truncated") if " registers " not in line]
+        status, message = judge("neg_report_vivado_log_truncated", VIVADO, lines)
+        self.assertEqual(status, "failed")
+        self.assertIn("missing: registers", message)
+
+    def test_synplify_log_truncated_with_wrong_register_count(self) -> None:
+        lines = corrupt_lines("neg_report_synplify_log_truncated", "diamond", "LM_ERROR: Synplify log is truncated", {"registers": "FAIL expected=8 found=11"})
+        status, message = judge("neg_report_synplify_log_truncated", DIAMOND_SYNPLIFY, lines)
+        self.assertEqual(status, "failed")
+        self.assertIn("registers", message)
+
+    def test_diamond_netlist_empty_with_unscored_maxdelay(self) -> None:
+        lines = corrupt_lines(
+            "neg_report_diamond_netlist_empty", "diamond", "LM_ERROR: ldbanno netlist is empty",
+            {"constraint:lm_synth_cdc_fixture:2:scored": "FAIL items_scored=0"},
+        )
+        status, message = judge("neg_report_diamond_netlist_empty", DIAMOND_SYNPLIFY, lines)
+        self.assertEqual(status, "failed")
+        self.assertIn("constraint:lm_synth_cdc_fixture:2:scored", message)
+
+    def test_other_lm_error_or_intact_check_fails(self) -> None:
+        name = "neg_report_trace_truncated"
+        error = CASES[name].expected_error
+        lines = corrupt_lines(name, "diamond", error, {"chain:bit:count": "FAIL LM_ERROR: Diamond map report is truncated: x"})
+        status, message = judge(name, DIAMOND_LSE, lines)
+        self.assertEqual(status, "failed")
+        self.assertIn("unexpected errors besides the corruption", message)
+        lines = corrupt_lines(name, "diamond", error, {"constraint:lm_synth_cdc_fixture:2:scored": "PASS items_scored=4"})
+        status, message = judge(name, DIAMOND_LSE, lines)
+        self.assertEqual(status, "failed")
+        self.assertIn("did not invalidate", message)
+        lines = corrupt_lines(name, "diamond", "LM_ERROR: TRACE report is missing")
+        self.assertEqual(judge(name, DIAMOND_LSE, lines)[0], "failed")
+
+    def test_tool_failure_signal_and_unrelated_errors(self) -> None:
+        case = CASES["neg_cdc_fixture_libero_pin_colon"]
+        log = textwrap.dedent(
+            """\
+            Error: SDC0021: /x/lm_synth_top_timing.sdc:4: Invalid max delay constraint: the -from value [get_pins {*_lmcdc_src*:CLK}] is incorrect.
+            Error: SDC0023: /x/lm_synth_top_timing.sdc:4: Invalid max delay constraint: the -to value [get_pins {*_lmcdc_s1*:D}] is incorrect.
+            Error while executing command check_constraints:
+            Error: The command 'run_tool' failed.
+            LM_ERROR:
+            Error: Failure when executing Tcl script. [ Line 5 ]
+            Error: The Execute Script command failed.
+            """
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            case_dir = Path(tmp)
+            (case_dir / "libero.log").write_text(log)
+            self.assertEqual(rv.judge_tool_failure(case, case_dir, 1)[0], "passed")
+            # the stdout copy of Libero has two spaces after "Error:"
+            (case_dir / "stdout.log").write_text(log.replace("Error: ", "Error:  "))
+            self.assertEqual(rv.judge_tool_failure(case, case_dir, 1)[0], "passed")
+            (case_dir / "stdout.log").unlink()
+            # simulated SIGSEGV after SDC0021: fails whatever the log says
+            status, message = rv.judge_tool_failure(case, case_dir, -signal.SIGSEGV)
+            self.assertEqual(status, "failed")
+            self.assertIn("SIGSEGV", message)
+            self.assertEqual(rv.judge_tool_failure(case, case_dir, 0)[0], "failed")
+            (case_dir / "libero.log").write_text(log + "Error: Synthesis failed: license not available.\n")
+            status, message = rv.judge_tool_failure(case, case_dir, 1)
+            self.assertEqual(status, "failed")
+            self.assertIn("unrelated tool errors", message)
+            # fatal and crash diagnostics are errors too
+            for extra in (
+                "FATAL: license manager unavailable",
+                "Fatal Error: another error",
+                "error: lowercase diagnostic",
+                "Segmentation fault (core dumped)",
+                "/opt/vendor/bin/libero: line 12: 4242 Killed \"$BIN\" \"$@\"",
+                "Killed",
+                "INFO: abnormal program termination of the placer",
+            ):
+                with self.subTest(extra=extra):
+                    (case_dir / "libero.log").write_text(log + extra + "\n")
+                    status, message = rv.judge_tool_failure(case, case_dir, 1)
+                    self.assertEqual(status, "failed")
+                    self.assertIn("unrelated tool errors", message)
+            # ordinary lines that only mention errors are not error lines
+            (case_dir / "libero.log").write_text(log + "2 errors found.\nINFO: Abort flow if errors are found in SDC\n")
+            self.assertEqual(rv.judge_tool_failure(case, case_dir, 1)[0], "passed")
+            (case_dir / "libero.log").write_text(log)
+            # the declared ordinary failure status only; shell-encoded signals fail
+            for status_code, text in ((2, "status 2, expected 1"), (137, "SIGKILL"), (139, "SIGSEGV"), (143, "SIGTERM")):
+                with self.subTest(status=status_code):
+                    status, message = rv.judge_tool_failure(case, case_dir, status_code)
+                    self.assertEqual(status, "failed")
+                    self.assertIn(text, message)
+            (case_dir / "libero.log").write_text("\n".join(log.splitlines()[1:]) + "\n")
+            status, message = rv.judge_tool_failure(case, case_dir, 1)
+            self.assertEqual(status, "failed")
+            self.assertIn("SDC0021", message)
+
+
+LAUNCHER = """#!/bin/sh
+# vendor-style launcher: runs the real program without exec
+"$(dirname "$0")/child.sh" "$@"
+exit $?
+"""
+
+
+def write_script(path: Path, text: str) -> Path:
+    path.write_text(text)
+    path.chmod(0o755)
+    return path
+
+
+@unittest.skipIf(os.name == "nt", "shell launchers and signals are POSIX")
+class TerminationTest(unittest.TestCase):
+    """A vendor child killed behind a shell launcher, and the retry ordering."""
+
+    def test_shell_encoded_signals(self) -> None:
+        self.assertEqual(rv.termination_signal(-11), 11)
+        self.assertEqual(rv.termination_signal(137), 9)
+        self.assertEqual(rv.termination_signal(139), 11)
+        self.assertEqual(rv.termination_signal(143), 15)
+        for code in (0, 1, 2, 3, 127, 128, None):
+            self.assertIsNone(rv.termination_signal(code))
+
+    def test_killed_child_behind_launcher_fails_expected_tool_failure(self) -> None:
+        """The child writes every expected diagnostic, then is killed: the case fails."""
+        case = CASES["neg_cdc_fixture_libero_pin_colon"]
+        lines = [
+            "Error: SDC0021: /x/lm_synth_top_timing.sdc:4: Invalid max delay constraint: the -from value [get_pins {*_lmcdc_src*:CLK}] is incorrect.",
+            "Error: SDC0023: /x/lm_synth_top_timing.sdc:4: Invalid max delay constraint: the -to value [get_pins {*_lmcdc_s1*:D}] is incorrect.",
+            "Error while executing command check_constraints:",
+            "Error: The command 'run_tool' failed.",
+            "LM_ERROR:",
+            "Error: Failure when executing Tcl script. [ Line 5 ]",
+            "Error: The Execute Script command failed.",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            launcher = write_script(bin_dir / "libero", LAUNCHER)
+            body = "".join(f"printf '%s\\n' {shlex.quote(line)} >> libero.log\n" for line in lines)
+            write_script(bin_dir / "child.sh", "#!/bin/sh\n" + body + "kill -KILL $$\n")
+            # the expected diagnostics alone pass
+            probe = Path(tmp) / "probe"
+            probe.mkdir()
+            (probe / "libero.log").write_text("\n".join(lines) + "\n")
+            self.assertEqual(rv.judge_tool_failure(case, probe, 1)[0], "passed")
+
+            config = rv.load_toml(rv.DEFAULT_CONFIG)
+            base = next(item for item in rv.load_targets(config) if item.tool == "libero")
+            tgt = rv.Target(name=base.name, tool="libero", executable=str(launcher), enabled=True, options=dict(base.options))
+            out = Path(tmp) / "out"
+            out.mkdir()
+            result = rv.run_case(tgt, case, out, [], dry_run=False, ignore_expected=False, lock_dir=Path(tmp))
+            self.assertEqual(result["returncode"], 137)
+            self.assertEqual(result["status"], "failed")
+            self.assertIn("SIGKILL", result["message"])
+            # the logs carry exactly the expected diagnostics, plus the shell's "Killed" report
+            self.assertTrue(all(line in (out / tgt.name / case.name / "libero.log").read_text() for line in lines))
+
+    def test_signal_is_not_retried(self) -> None:
+        """A transient-looking failure killed by a signal is not retried; a later success cannot hide it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            case_dir = Path(tmp)
+            marker = case_dir / "first_attempt_done"
+            script = write_script(
+                case_dir / "tool.sh",
+                f"#!/bin/sh\nif [ -e {marker} ]; then echo ok; exit 0; fi\n"
+                f"touch {marker}\necho \"couldn't read file foo.tcl\"\nkill -SEGV $$\n",
+            )
+            outcome = rv.run_commands([[str(script)]], case_dir, dict(os.environ), ())
+            self.assertEqual(outcome["signal"], signal.SIGSEGV)
+            self.assertEqual(outcome["retries"], [])
+            # behind a launcher the same signal arrives as 139
+            marker.unlink()
+            write_script(case_dir / "child.sh", (case_dir / "tool.sh").read_text())
+            launcher = write_script(case_dir / "launcher.sh", LAUNCHER)
+            outcome = rv.run_commands([[str(launcher)]], case_dir, dict(os.environ), ())
+            self.assertEqual((outcome["returncode"], outcome["signal"]), (139, signal.SIGSEGV))
+
+    def test_transient_failure_retried_with_logs_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            case_dir = Path(tmp)
+            marker = case_dir / "first_attempt_done"
+            script = write_script(
+                case_dir / "tool.sh",
+                f"#!/bin/sh\nif [ -e {marker} ]; then echo ok; exit 0; fi\n"
+                f"touch {marker}\necho \"couldn't read file foo.tcl\"\nexit 1\n",
+            )
+            outcome = rv.run_commands([[str(script)]], case_dir, dict(os.environ), ())
+            self.assertEqual((outcome["returncode"], outcome["signal"]), (0, None))
+            self.assertEqual(len(outcome["retries"]), 1)
+            self.assertIn("exit status 1", outcome["retries"][0])
+            self.assertIn("couldn't read file", (case_dir / "stdout.attempt1.txt").read_text())
+
+
+class OriginalReportTest(unittest.TestCase):
+    """Originals must pass the normal validators before a corruption."""
+
+    def test_incomplete_originals_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            case_dir = Path(tmp)
+            for name, tgt in (
+                ("neg_report_smarttime_missing", LIBERO),
+                ("neg_report_diamond_netlist_empty", DIAMOND_SYNPLIFY),
+                ("neg_report_trace_truncated", DIAMOND_LSE),
+                ("neg_report_vivado_log_truncated", VIVADO),
+            ):
+                with self.subTest(case=name):
+                    self.assertIn("not complete", rv.corrupt_report(tgt, CASES[name], case_dir))
+
+    def test_original_must_be_complete_not_passing(self) -> None:
+        case = CASES["neg_report_panel_empty"]
+        names = rv.expected_check_names(case, "quartus")
+        with tempfile.TemporaryDirectory() as tmp:
+            case_dir = Path(tmp)
+            # a shift-register design: no_shift_register fails on the original, which is complete
+            failing = [f"LM_CHECK FAIL {name} shift_taps_registers=248" for name in names]
+            with mock.patch.object(rv, "collect_checks", return_value=failing):
+                self.assertEqual(rv.original_evaluation_error(QUARTUS, case, case_dir), "")
+            error = [f"LM_CHECK FAIL {name} LM_ERROR: Analysis & Synthesis report is truncated: x" for name in names]
+            with mock.patch.object(rv, "collect_checks", return_value=error):
+                self.assertIn("truncated", rv.original_evaluation_error(QUARTUS, case, case_dir))
+            with mock.patch.object(rv, "collect_checks", return_value=[]):
+                self.assertIn("missing", rv.original_evaluation_error(QUARTUS, case, case_dir))
+
+    def test_smarttime_output_needs_every_check(self) -> None:
+        expected = rv.constraint_check_names(CASES["neg_report_smarttime_missing"], "libero")
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "lm_smarttime_checks.txt"
+            report.write_text("LM_CHECK PASS constraints:listed expected=4 listed=4\n")
+            self.assertIn("incomplete", rv.smarttime_output_error(report, expected))
+            report.write_text("".join(f"LM_CHECK PASS {name} x\n" for name in expected))
+            self.assertEqual(rv.smarttime_output_error(report, expected), "")
+
+    def test_diamond_netlist_header_only_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "netlist_map.vo"
+            path.write_text("module lm_synth_top (\n")
+            self.assertIn("LM_ERROR", rv.diamond_netlist_error(path, "lm_synth_top"))
+            path.write_text("module lm_synth_top ( a );\nendmodule\n")
+            self.assertIn("no register", rv.diamond_netlist_error(path, "lm_synth_top"))
+            path.write_text(NETLIST)
+            self.assertEqual(rv.diamond_netlist_error(path, "lm_synth_top"), "")
+
+    def test_missing_panel_is_a_clear_failure(self) -> None:
+        case = CASES["neg_report_panel_empty"]
+        with tempfile.TemporaryDirectory() as tmp:
+            case_dir = Path(tmp)
+            (case_dir / f"{rv.QUARTUS_PROJECT}.map.rpt").write_text("; Analysis & Synthesis Summary ;\n+--+\n")
+            with mock.patch.object(rv, "original_evaluation_error", return_value=""), mock.patch.object(rv, "original_report_error", return_value=""):
+                message = rv.corrupt_report(QUARTUS, case, case_dir)
+            self.assertIn("has no panel 'Registers Packed Into Inferred Megafunctions'", message)
+
+
+class QuartusDetailTest(unittest.TestCase):
+    def test_ignored_rows_and_skew_state(self) -> None:
+        ignored = textwrap.dedent(
+            """\
+            ; Set False Path ;
+            +----------------+-------+------------+------+---------+----------+----------------------------------+------------------------+----------+
+            ; SDC Command    ; Flags ; From Flags ; From ; Through ; To Flags ; To                               ; Location               ; Comments ;
+            +----------------+-------+------------+------+---------+----------+----------------------------------+------------------------+----------+
+            ; set_false_path ;       ;            ;      ;         ; -to      ; [get_registers {*s_din_meta[0]}] ; run_quartus_sta.tcl:27 ; Ignored  ;
+            +----------------+-------+------------+------+---------+----------+----------------------------------+------------------------+----------+
+            """
+        )
+        self.assertEqual(rv.ignored_sdc_rows(ignored), ["set_false_path -to [get_registers {*s_din_meta[0]}]"])
+        self.assertTrue(rv.max_skew_report_empty("-------------------\n; Report Max Skew ;\n-------------------\nNothing to report.\n"))
+        row = ["Fully overridden ", " set_max_delay ", "", " -from ", " [get_registers {a}] ", "", " -to ", " [get_registers {b}] ", " 7.300 "]
+        self.assertEqual(rv.quartus_exception_row(row), "Fully overridden: set_max_delay [get_registers {a}] -> [get_registers {b}]")
+
+    def test_warning_ids(self) -> None:
+        self.assertEqual(rv.warning_id("WARNING: [Synth 8-614] signal 'load_i' is read"), "Synth 8-614")
+        self.assertEqual(rv.warning_id("Warning (10492): VHDL Process Statement warning"), "10492")
+        self.assertEqual(rv.warning_id('@W: CG296 :"x.vhd":42:14:42:20|Incomplete sensitivity list'), "CG296")
+        self.assertEqual(rv.warning_id("WARNING - synthesis: Mapping latch \\inst_dut/x to logic"), "Mapping latch")
+
+
+METHODOLOGY = textwrap.dedent(
+    """\
+    Report Methodology
+
+    Table of Contents
+    -----------------
+    1. REPORT SUMMARY
+    2. REPORT DETAILS
+
+    1. REPORT SUMMARY
+    -----------------
+                Netlist: lm_synth_top
+                Checks: TIMING-24
+                 Max violations: <unlimited>
+                 Violations found: {count}
+    +-----------+----------+------------------------------------+------------+
+    | Rule      | Severity | Description                        | Violations |
+    +-----------+----------+------------------------------------+------------+
+    {rows}+-----------+----------+------------------------------------+------------+
+
+    2. REPORT DETAILS
+    -----------------
+    {details}
+    """
+)
+
+
+def methodology(count: int, indent: str = "") -> str:
+    rows = f"| TIMING-24 | Warning  | Overridden Max delay datapath only | {count}          |\n" if count else ""
+    details = "".join(
+        f"{indent}TIMING-24#{k} Warning\nOverridden Max delay datapath only  \n"
+        f"An asynchronous set_clock_groups or a set_false path (see constraint position 3 in the Timing Constraints window "
+        f"in Vivado IDE) between clocks a and b overrides a set_max_delay -datapath_only (position {3 + k}). "
+        f"It is not advised to override this kind of constraint\nRelated violations: <none>\n\n"
+        for k in range(1, count + 1)
+    )
+    return METHODOLOGY.format(count=count, rows=rows, details=details)
+
+
+class MethodologyTest(unittest.TestCase):
+    def test_counts(self) -> None:
+        self.assertEqual(rv.methodology_timing24(methodology(0)), (0, ""))
+        self.assertEqual(rv.methodology_timing24(methodology(2)), (2, ""))
+        self.assertEqual(rv.methodology_timing24(methodology(1, indent="   ")), (1, ""))
+
+    def test_title_only_rejected(self) -> None:
+        count, error = rv.methodology_timing24("Report Methodology\n")
+        self.assertIsNone(count)
+        self.assertIn("no '1. REPORT SUMMARY'", error)
+
+    def test_positions(self) -> None:
+        self.assertEqual(rv.methodology_positions(methodology(2)), [4, 5])
+
+    def test_truncated_records_rejected(self) -> None:
+        full = methodology(2)
+        # cut right after the last violation identifier, or inside a record
+        for cut in (full.index("TIMING-24#2") + len("TIMING-24#2 Warning\n"), full.rindex("Related violations")):
+            with self.subTest(cut=cut):
+                count, error = rv.methodology_timing24(full[:cut])
+                self.assertIsNone(count)
+                self.assertIn("incomplete TIMING-24#2", error)
+        # details section without its underline
+        self.assertIsNone(rv.methodology_timing24(full.replace("2. REPORT DETAILS\n-----------------\n", "2. REPORT DETAILS\n"))[0])
+
+    def test_truncated_and_malformed_rejected(self) -> None:
+        full = methodology(2)
+        for cut in (len(full) // 3, full.index("2. REPORT DETAILS", full.index("Violations found")), full.index("TIMING-24#2")):
+            with self.subTest(cut=cut):
+                self.assertIsNone(rv.methodology_timing24(full[:cut])[0])
+        self.assertIsNone(rv.methodology_timing24(full.replace("Violations found: 2", "Violations found: 1"))[0])
+        self.assertIsNone(rv.methodology_timing24(full.replace("Checks: TIMING-24", "Checks: TIMING-6"))[0])
+        self.assertIsNone(rv.methodology_timing24(methodology(0).replace("Violations found: 0", "Violations found: x"))[0])
+        self.assertIsNone(rv.methodology_timing24("")[0])
+
+
+NETLIST = textwrap.dedent(
+    """\
+    module lm_synth_top ( clk_i, d_i, q_o );
+      inst_dut_SLICE_1 \\inst_dut/SLICE_1 ( .M0(a), .CLK(c), .Q0(b) );
+      inst_dut_SLICE_1 \\inst_dut/SLICE_2 ( .M0(a), .CLK(c), .Q0(b) );
+      q_o_MGIOL q_o_MGIOL( .TXDATA0(b), .CLK(c) );
+      VHI VHI_INST( .Z(v) );
+    endmodule
+
+    module inst_dut_SLICE_1 ( input M0, CLK, output Q0 );
+      vcc DRIVEVCC( .PWR1(v) );
+      svmuxregsre \\inst_dut/s_x_lmcdc_s1 ( .D0(M0), .CK(CLK), .Q(Q0) );
+    endmodule
+
+    module svmuxregsre ( input D0, CK, output Q );
+      gnd DRIVEGND( .PWR0(g) );
+      FL1P3DX INST01( .D0(D0), .CK(CK), .Q(Q) );
+    endmodule
+
+    module q_o_MGIOL ( input TXDATA0, CLK );
+      mfflsre \\inst_dut_s_x_lmcdc_snio ( .D0(TXDATA0), .CK(CLK), .Q(o) );
+    endmodule
+
+    module mfflsre ( input D0, CK, output Q );
+      FD1P3DX INST01( .D(D0), .CK(CK), .Q(Q) );
+    endmodule
+
+    module unused_SLICE ( input M0, CLK, output Q0 );
+      svmuxregsre \\inst_dut/s_x_lmcdc_s1 ( .D0(M0), .CK(CLK), .Q(Q0) );
+    endmodule
+    """
+)
+
+
+class DiamondNetlistTest(unittest.TestCase):
+    def test_traversal_from_top(self) -> None:
+        regs = rv.diamond_registers(NETLIST, "lm_synth_top")
+        names = sorted((reg.name, reg.primitive, reg.in_io_logic) for reg in regs)
+        self.assertEqual(
+            names,
+            [
+                ("inst_dut/SLICE_1/inst_dut/s_x_lmcdc_s1", "FL1P3DX", False),
+                ("inst_dut/SLICE_2/inst_dut/s_x_lmcdc_s1", "FL1P3DX", False),
+                ("q_o_MGIOL/inst_dut_s_x_lmcdc_snio", "FD1P3DX", True),
+            ],
+        )
+
+    def test_primitive_directly_in_io_logic(self) -> None:
+        text = textwrap.dedent(
+            """\
+            module lm_synth_top ( q_o );
+              q_o_MGIOL q_o_MGIOL( .TXDATA0(b) );
+            endmodule
+            module q_o_MGIOL ( input TXDATA0 );
+              FD1P3DX \\inst_dut_s_x_lmcdc_snio ( .D(TXDATA0) );
+            endmodule
+            """
+        )
+        regs = rv.diamond_registers(text, "lm_synth_top")
+        self.assertEqual([(reg.primitive, reg.in_io_logic) for reg in regs], [("FD1P3DX", True)])
+
+    def test_unknown_top(self) -> None:
+        self.assertEqual(rv.diamond_registers(NETLIST, "other_top"), [])
+
+    def test_recursion_rejected(self) -> None:
+        text = "module a ( x );\n  b u1 ( .x(x) );\nendmodule\nmodule b ( x );\n  a u2 ( .x(x) );\nendmodule\n"
+        with self.assertRaisesRegex(ValueError, "recursive"):
+            rv.diamond_registers(text, "a")
+
+
+class EnvironmentTest(unittest.TestCase):
+    def test_expansion_uses_target_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "setup.sh"
+            script.write_text('export LM_VENDOR_BIN=/opt/vendor/bin\nexport PATH="$LM_VENDOR_BIN:/usr/bin:/bin"\n')
+            os.environ["LM_TEST_LEAK"] = "/runner/value"
+            try:
+                tgt = target(
+                    "diamond",
+                    env_unset=["LM_TEST_LEAK"],
+                    env_script=str(script),
+                    env={"LM_A": "$LM_VENDOR_BIN/a", "LM_B": "${LM_A}/b", "PATH": "/extra:$PATH"},
+                )
+                env = rv.target_environment(tgt)
+                self.assertEqual(env["LM_A"], "/opt/vendor/bin/a")
+                self.assertEqual(env["LM_B"], "/opt/vendor/bin/a/b")
+                self.assertEqual(env["PATH"], "/extra:/opt/vendor/bin:/usr/bin:/bin")
+                leak = target("diamond", env_unset=["LM_TEST_LEAK"], env={"LM_C": "$LM_TEST_LEAK"})
+                with self.assertRaisesRegex(ValueError, "undefined variable \\$LM_TEST_LEAK"):
+                    rv.target_environment(leak)
+            finally:
+                os.environ.pop("LM_TEST_LEAK", None)
+
+
+class ExecutableTest(unittest.TestCase):
+    def test_no_runner_path_fallback(self) -> None:
+        self.assertIsNone(rv.resolve_executable("sh", {}))
+        self.assertIsNone(rv.resolve_executable("sh", {"PATH": ""}))
+        sh = rv.resolve_executable("sh", {"PATH": "/usr/bin:/bin"})
+        self.assertTrue(sh and Path(sh).is_absolute())
+        self.assertEqual(rv.resolve_executable(sh, {}), sh)
+        self.assertIsNone(rv.resolve_executable("/nonexistent/vivado", {"PATH": "/usr/bin"}))
+
+    def test_diamond_preference_case_needs_timing(self) -> None:
+        case = rv.SynthCase(
+            name="t", entity="e", category="c", generics={}, ports=[], tags=[], description="",
+            options={"preference_checks": [{"label": "x", "preference": "BLOCK ASYNCPATHS", "scored": "positive"}]},
+        )
+        self.assertTrue(rv.diamond_needs_timing(case))
+
+
+class OutputDirectoryTest(unittest.TestCase):
+    def test_repository_locations(self) -> None:
+        self.assertEqual(rv.output_location_error(rv.REPO_ROOT / "vendor_synth_out" / "x"), "")
+        self.assertIn("not ignored", rv.output_location_error(rv.REPO_ROOT / "docs" / "results"))
+        self.assertIn("not ignored", rv.output_location_error(rv.REPO_ROOT))
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(rv.output_location_error(Path(tmp)), "")
+
+    def test_exclusion_of_summary_name_only_is_not_enough(self) -> None:
+        """A Git exclusion that matches only one summary file name does not pass the guard."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            (repo / ".gitignore").write_text("out/summary.json\nignored/\nmixed/*\n!mixed/keep/\n")
+            with mock.patch.object(rv, "REPO_ROOT", repo):
+                self.assertIn("not ignored", rv.output_location_error(repo / "out"))
+                self.assertIn("not ignored", rv.output_location_error(repo / "out" / "camp"))
+                self.assertEqual(rv.output_location_error(repo / "ignored" / "camp"), "")
+                self.assertEqual(rv.output_location_error(repo / "mixed" / "camp"), "")
+                # a negated pattern re-includes the directory
+                self.assertIn("not ignored", rv.output_location_error(repo / "mixed" / "keep"))
+                with self.assertRaises(SystemExit):
+                    rv.campaign_directory(repo / "out")
+                self.assertEqual(list((repo / "out").iterdir()), [])
+
+    def test_unique_campaign_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dirs = {rv.campaign_directory(Path(tmp)) for _ in range(20)}
+            self.assertEqual(len(dirs), 20)
+            with self.assertRaises(SystemExit):
+                rv.campaign_directory(rv.REPO_ROOT / "docs" / "results")
+
+
+RUNNER_CHILD = textwrap.dedent(
+    """\
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, {synth!r})
+    import run_vendor_synth as rv
+    rv.STOP_GRACE_SECONDS = {grace}
+    rv.install_signal_handlers()
+    lock_dir, pid_file = Path(sys.argv[1]), sys.argv[2]
+    try:
+        with rv.HostLock("test", lock_dir) as lock:
+            print("locked", flush=True)
+            rv.run_vendor_command(
+                ["sh", "-c", {script!r}, pid_file],
+                Path("."), None, None, dict(__import__("os").environ), (lock.fileno(),),
+            )
+    except rv.Terminated:
+        print("terminated", flush=True)
+        sys.exit(3)
+    """
+)
+# a vendor helper that ignores SIGTERM: the runner must wait for the grace
+# period and kill it
+STUBBORN = 'sh -c "trap \\"\\" TERM; sleep 60 & wait; sleep 60" & echo $! > "$0"; wait'
+
+
+TRACE_PART = """\
+--------------------------------------------------------------------------------
+Lattice TRACE Report - {part}, Version Diamond (64-bit) 3.14.0.75.2
+
+Report Information
+------------------
+Command line:    trce -v 10 -gt -sethld -sp 6 -sphld m -o top_impl1.twr top_impl1.ncd top_impl1.prf
+Report level:    verbose report, limited to 10 items per preference
+--------------------------------------------------------------------------------
+
+{globals}--------------------------------------------------------------------------------
+
+================================================================================
+Preference: FREQUENCY PORT "clk_b_i" 136.986301 MHz ;
+            2 items scored, 0 timing errors detected.
+--------------------------------------------------------------------------------
+
+
+Passed: The following path meets requirements by 5.000ns
+
+ Logical Details:  Cell type  Pin type       Cell/ASIC name  (clock net +/-)
+
+   Source:         FF         Q              inst_dut/s_r_lmcdc_rst_i0  (from clk_b_i_c +)
+   Destination:    FF         Data in        inst_dut/s_r_lmcdc_rst_i1  (to clk_b_i_c +)
+
+
+Passed: The following path meets requirements by 4.000ns
+
+ Logical Details:  Cell type  Pin type       Cell/ASIC name  (clock net +/-)
+
+   Source:         FF         Q              inst_dut/s_p_lmcdc_rst_i0  (from clk_b_i_c +)
+   Destination:    FF         Data in        inst_dut/s_p_lmcdc_rst_i1  (to clk_b_i_c +)
+
+Report Summary
+--------------
+----------------------------------------------------------------------------
+Preference                              |   Constraint|       Actual|Levels
+----------------------------------------------------------------------------
+FREQUENCY PORT "clk_b_i" 136.986301 MHz |             |             |
+;                                       |  136.986 MHz|  200.000 MHz|   0
+----------------------------------------------------------------------------
+
+
+All preferences were met.
+
+
+Clock Domains Analysis
+------------------------
+
+Found 2 clocks:
+
+Clock Domain: clk_b_i_c   Source: clk_b_i.PAD   Loads: 4
+   Covered under: FREQUENCY PORT "clk_b_i" 136.986301 MHz ;
+
+   Data transfers from:
+   Clock Domain: clk_a_i_c   Source: clk_a_i.PAD
+      {transfer}
+
+Clock Domain: clk_a_i_c   Source: clk_a_i.PAD   Loads: 1
+   No transfer within this clock domain is found
+
+
+Timing summary ({part}):
+---------------
+
+Timing errors: 0  Score: 0
+Cumulative negative slack: 0
+
+Constraints cover 2 paths, 2 nets, and 4 connections (50.00% coverage)
+
+"""
+TRACE_END = """\
+
+
+Timing summary (Setup and Hold):
+---------------
+
+Timing errors: 0 (setup), 0 (hold)
+Score: 0 (setup), 0 (hold)
+Cumulative negative slack: 0 (0+0)
+--------------------------------------------------------------------------------
+
+--------------------------------------------------------------------------------
+
+"""
+UNRELATED = "Not reported because source and destination domains are unrelated."
+
+
+def trace_report(globals_: str = "BLOCK ASYNCPATHS\nBLOCK RESETPATHS\n", transfer: str = UNRELATED) -> str:
+    """A complete TRACE report (setup and hold) of the Diamond reset fixture, with the given global preferences and clock transfer."""
+    parts = "".join(TRACE_PART.format(part=part, globals=globals_, transfer=transfer) for part in ("Setup", "Hold"))
+    return "Setup and Hold Report\n\n" + parts + TRACE_END
+
+
+class TraceReportTest(unittest.TestCase):
+    """TRACE completeness and the positive evidence of untimed paths."""
+
+    def checks(self, text: str) -> dict[str, str]:
+        """The timing checks of diamond_rst_default on a TRACE report."""
+        with tempfile.TemporaryDirectory() as tmp:
+            case_dir = Path(tmp)
+            (case_dir / "reports").mkdir()
+            (case_dir / "reports" / "trace.twr").write_text(text)
+            lines = rv.diamond_checks(DIAMOND_LSE, CASES["diamond_rst_default"], case_dir)
+        return {name: f"{status} {detail}" for status, name, detail in parse(lines) if name.startswith("timing:")}
+
+    def test_complete_report_accepted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "trace.twr"
+            path.write_text(trace_report())
+            self.assertEqual(rv.trace_report_error(path), "")
+
+    def test_every_truncation_rejected(self) -> None:
+        lines = trace_report().splitlines(keepends=True)
+        last_rule = max(index for index, line in enumerate(lines) if line.startswith("-----"))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "trace.twr"
+            for keep in range(1, last_rule + 1):
+                path.write_text("".join(lines[:keep]))
+                with self.subTest(keep=keep):
+                    self.assertRegex(rv.trace_report_error(path), "^LM_ERROR: TRACE report is (truncated|not recognized)")
+            # a preference header without its items-scored line
+            path.write_text(trace_report().replace("            2 items scored, 0 timing errors detected.\n", "", 1))
+            self.assertIn("has no items scored", rv.trace_report_error(path))
+
+    def test_untimed_paths_need_positive_evidence(self) -> None:
+        checks = self.checks(trace_report())
+        self.assertEqual(checks["timing:untimed:pad_to_rst"], "PASS timed_paths=0 evidence=asyncpaths global preference BLOCK ASYNCPATHS")
+        self.assertEqual(
+            checks["timing:untimed:clk_a_to_rst"], "PASS timed_paths=0 evidence=unrelated transfer clk_a_i->clk_b_i not reported, unrelated clocks"
+        )
+        self.assertTrue(checks["timing:timed:rst_stages"].startswith("PASS timed_paths=1"))
+        # the paths are absent in both reports below, but the reason is not stated
+        checks = self.checks(trace_report(globals_="BLOCK RESETPATHS\n", transfer="Covered under: FREQUENCY PORT \"clk_b_i\" 136.986301 MHz ;   Transfers: 0"))
+        self.assertEqual(
+            checks["timing:untimed:pad_to_rst"], "FAIL timed_paths=0 evidence=none expected=asyncpaths (global preference BLOCK ASYNCPATHS not found)"
+        )
+        self.assertTrue(checks["timing:untimed:clk_a_to_rst"].startswith("FAIL timed_paths=0 evidence=none expected=unrelated"))
+
+    def test_truncated_report_fails_every_timing_check(self) -> None:
+        """A report cut before the clock-domain analysis and the hold part proves nothing about absent paths."""
+        text = trace_report()
+        checks = self.checks(text[: text.index("Report Summary")])
+        self.assertEqual(len(checks), 6)
+        for name, detail in checks.items():
+            with self.subTest(name=name):
+                self.assertRegex(detail, "^FAIL LM_ERROR: TRACE report is truncated")
+
+    def test_untimed_reason_required(self) -> None:
+        spec = {"label": "x", "from": "a", "to": "b"}
+        for bad in ({}, {"because": "absent"}, {"because": "unrelated"}, {"because": "blocked", "clocks": ["a", "b"]}, {"because": "unrelated", "clocks": ["a"]}):
+            with self.subTest(spec=bad), self.assertRaisesRegex(ValueError, "timing_untimed"):
+                rv.validate_expectations("x", {"timing_untimed": [{**spec, **bad}]})
+        rv.validate_expectations("x", {"timing_untimed": [{**spec, "because": "unrelated", "clocks": ["a", "b"]}]})
+
+
+class QuartusSdcTest(unittest.TestCase):
+    """The project SDC (fitter, metastability report) holds what the constraint check applies."""
+
+    def sdc(self, case_name: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "top.sdc"
+            rv.write_quartus_sdc(path, CASES[case_name])
+            return path.read_text().splitlines()
+
+    def test_clock_groups_only_on_request(self) -> None:
+        for name in ("cdc_fixture_constraints", "ccd_sync_bus_8", "clock_mux_2"):
+            with self.subTest(case=name):
+                lines = self.sdc(name)
+                self.assertFalse([line for line in lines if line.startswith("set_clock_groups")])
+                self.assertEqual(len([line for line in lines if line.startswith("create_clock")]), 2)
+        for name in ("neg_cdc_fixture_clock_groups", "ccd_sync_bus_8_clock_groups"):
+            with self.subTest(case=name):
+                self.assertEqual(len([line for line in self.sdc(name) if line.startswith("set_clock_groups -asynchronous")]), 1)
+
+    def test_project_sdc_matches_constraint_check(self) -> None:
+        for name in ("cdc_fixture_constraints", "neg_cdc_fixture_clock_groups", "clock_mux_2"):
+            with self.subTest(case=name):
+                case = CASES[name]
+                expected = rv.constraint_clocks(case) + [command for _, command, _ in rv.case_constraints(case, "quartus")]
+                self.assertEqual(self.sdc(name)[1:], expected)
+
+
+class LockDirectoryTest(unittest.TestCase):
+    def test_lock_dir_must_be_absolute(self) -> None:
+        self.assertEqual(rv.configured_lock_dir({}), rv.DEFAULT_LOCK_DIR)
+        self.assertEqual(rv.configured_lock_dir({"lock_dir": "/var/lock/lm"}), Path("/var/lock/lm"))
+        self.assertTrue(rv.configured_lock_dir({"lock_dir": "~/locks"}).is_absolute())
+        for value in ("locks", "./locks", "../locks", "", 3):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "lock_dir"):
+                rv.configured_lock_dir({"lock_dir": value})
+
+    def test_runner_rejects_relative_lock_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "local.toml"
+            config.write_text('[run]\nlock_dir = "locks"\n')
+            result = subprocess.run(
+                [sys.executable, str(rv.Path(rv.__file__)), "--config", str(config), "--list"],
+                capture_output=True, text=True, check=False,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("lock_dir must be an absolute path", result.stderr)
+
+
+@unittest.skipIf(os.name == "nt", "process groups and flock are POSIX")
+class LockAndTerminationTest(unittest.TestCase):
+    def start_runner(self, tmp: Path, script: str = 'sleep 60 & echo $! > "$0"; wait', grace: float = 20.0) -> tuple[subprocess.Popen, Path]:
+        pid_file = tmp / "vendor.pid"
+        code = RUNNER_CHILD.format(synth=str(Path(rv.__file__).parent), script=script, grace=grace)
+        proc = subprocess.Popen([sys.executable, "-c", code, str(tmp), str(pid_file)], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(proc.stdout.close)
+        self.assertEqual(proc.stdout.readline().strip(), "locked")
+        deadline = time.monotonic() + 10
+        while not (pid_file.exists() and pid_file.read_text().strip()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return proc, pid_file
+
+    @staticmethod
+    def lock_free(tmp: Path) -> bool:
+        import fcntl
+
+        with (tmp / "lm_vendor_synth_test.lock").open("a+") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return False
+            fcntl.flock(handle, fcntl.LOCK_UN)
+            return True
+
+    @staticmethod
+    def alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        # a zombie is not running: look at its state
+        with open(f"/proc/{pid}/stat") as fh:
+            return fh.read().split()[2] != "Z"
+
+    def test_sigterm_stops_vendor_group_before_release(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            proc, pid_file = self.start_runner(tmp)
+            vendor = int(pid_file.read_text())
+            self.assertFalse(self.lock_free(tmp))
+            proc.send_signal(signal.SIGTERM)
+            self.assertEqual(proc.wait(timeout=30), 3)
+            self.assertFalse(self.alive(vendor))
+            self.assertTrue(self.lock_free(tmp))
+
+    def test_second_sigterm_during_cleanup(self) -> None:
+        """A second SIGTERM while the group is being stopped neither aborts the stop nor frees the lock early."""
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            proc, pid_file = self.start_runner(tmp, script=STUBBORN, grace=3.0)
+            helper = int(pid_file.read_text())
+            proc.send_signal(signal.SIGTERM)
+            time.sleep(0.5)
+            proc.send_signal(signal.SIGTERM)
+            time.sleep(0.5)
+            # the helper ignores SIGTERM: still alive during the grace period, lock held
+            self.assertIsNone(proc.poll())
+            self.assertTrue(self.alive(helper))
+            self.assertFalse(self.lock_free(tmp))
+            self.assertEqual(proc.wait(timeout=30), 3)
+            self.assertFalse(self.alive(helper))
+            self.assertTrue(self.lock_free(tmp))
+
+    def test_lock_file_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            target_file = tmp / "elsewhere"
+            target_file.write_text("")
+            (tmp / "lm_vendor_synth_link.lock").symlink_to(target_file)
+            with self.assertRaisesRegex(OSError, "symbolic link"):
+                with rv.HostLock("link", tmp):
+                    pass
+            (tmp / "lm_vendor_synth_dir.lock").mkdir()
+            with self.assertRaises(OSError):
+                with rv.HostLock("dir", tmp):
+                    pass
+            os.link(target_file, tmp / "lm_vendor_synth_hard.lock")
+            with self.assertRaisesRegex(OSError, "one link"):
+                with rv.HostLock("hard", tmp):
+                    pass
+            with rv.HostLock("ok", tmp):
+                mode = (tmp / "lm_vendor_synth_ok.lock").stat().st_mode & 0o777
+            self.assertEqual(mode, 0o600)
+
+    def test_lock_held_by_vendor_after_runner_is_killed(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            proc, pid_file = self.start_runner(tmp)
+            vendor = int(pid_file.read_text())
+            proc.kill()
+            proc.wait(timeout=10)
+            try:
+                self.assertTrue(self.alive(vendor))
+                self.assertFalse(self.lock_free(tmp))
+            finally:
+                os.killpg(os.getpgid(vendor), signal.SIGKILL)
+            deadline = time.monotonic() + 10
+            while not self.lock_free(tmp) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(self.lock_free(tmp))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -19,6 +19,12 @@ is" or "package <name> is") and depends on the units it names as
 analyzed in topological order, ties broken by file name. A reference to a
 unit that src/ does not declare, or a dependency cycle, is an error.
 
+GHDL: the [ghdl] installation of tools/local_tools.toml (required; see
+tools/lm_local_tools.py). Its library directories and environment are set
+for this process only, and its version and backend are checked; --ghdl
+<absolute path> replaces only the executable. GHDL is never taken from
+PATH.
+
 Only the Python standard library is used (tomllib needs Python 3.11).
 """
 
@@ -27,13 +33,14 @@ from __future__ import annotations
 import argparse
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import tomllib
 from pathlib import Path
+
+from lm_local_tools import ToolSetupError, setup_ghdl
 
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -153,13 +160,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--src", type=Path, default=DEFAULT_SRC, help="RTL directory (default: src/)")
     parser.add_argument("--generics", type=Path, default=DEFAULT_GENERICS, help="generics data file")
-    parser.add_argument("--ghdl", default=None, help="GHDL executable (default: ghdl from PATH)")
+    parser.add_argument(
+        "--ghdl",
+        default=None,
+        help="absolute path of a GHDL executable that replaces the one of the [ghdl] table "
+        "of tools/local_tools.toml (its lib_dirs, env and version checks still apply)",
+    )
     parser.add_argument("--std", choices=STANDARDS, action="append", help="check only this standard (repeatable)")
     args = parser.parse_args()
 
-    ghdl = args.ghdl or shutil.which("ghdl")
-    if not ghdl:
-        print("ERROR: ghdl not found in PATH (use --ghdl)")
+    try:
+        ghdl = setup_ghdl(args.ghdl)
+    except ToolSetupError as exc:
+        print(f"ERROR: {exc}")
         return 1
     version = run_ghdl([ghdl, "--version"]).stdout.splitlines()
     print(f"GHDL: {version[0] if version else 'unknown version'}")

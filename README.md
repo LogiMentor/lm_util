@@ -29,7 +29,7 @@ library.
   examples, and local vendor synthesis report generation.
 - [Changelog](CHANGELOG.md): release notes and compatibility notes.
 - [Vendor synthesis smoke tests](tools/synth/README.md): local Vivado, Quartus,
-  and Diamond campaign runner.
+  Libero and Diamond campaign runner.
 - [VHDL coding standard](docs/LM_VHDL_coding_standard.md): style rules used by
   this repository.
 
@@ -37,13 +37,13 @@ library.
 
 | Module | Description |
 | --- | --- |
-| `lm_util_async_reset` | Asynchronous reset assertion with synchronous release. |
+| `lm_util_async_reset` | Asynchronous reset assertion with synchronous release. To be deprecated (see below). |
 | `lm_util_barrel_shifter` | Configurable barrel shifter / rotator. |
 | `lm_util_bitsum` | Population count helper. |
-| `lm_util_ccd_resync` | Multi-stage clock-domain resynchronizer. |
+| `lm_util_ccd_resync` | Multi-stage clock-domain resynchronizer. To be deprecated (see below). |
 | `lm_util_ccd_switch` | Cross-clock-domain level switch helper. |
-| `lm_util_ccd_sync_bus` | Handshaked bus transfer across clock domains. |
-| `lm_util_ccd_sync_pulse` | Pulse transfer across clock domains. |
+| `lm_util_ccd_sync_bus` | Handshaked bus transfer across clock domains. To be deprecated (see below). |
+| `lm_util_ccd_sync_pulse` | Pulse transfer across clock domains. To be deprecated (see below). |
 | `lm_util_clock_gen` | Simulation-oriented clock divider/generator. |
 | `lm_util_clock_measure` | Frequency measurement helper. |
 | `lm_util_clock_mux` | Clock mux using clock-gating style logic. |
@@ -66,6 +66,12 @@ library.
 | `lm_util_tick_gen` | Periodic tick generator. |
 | `lm_util_pkg` | Shared constants, types, and utility functions. |
 
+Planned deprecation: `lm_util_ccd_resync`, `lm_util_ccd_sync_bus`,
+`lm_util_ccd_sync_pulse` and `lm_util_async_reset` are to be deprecated
+(issue "Deprecate lm_util_ccd_* clock-domain-crossing units and
+lm_util_async_reset"). `lm_util_ccd_switch` is a single-clock unit and is
+not affected. Until then these units are kept unchanged.
+
 ## Verification
 
 The regression is based on VUnit and self-checking testbenches. The default
@@ -82,8 +88,14 @@ To run the extended sweep:
 python sim/scripts/run.py --level full --clean --output-path vunit_out
 ```
 
-The runner uses GHDL unless `VUNIT_SIMULATOR` names another simulator, and
-prints the simulator it uses (for GHDL also the version and backend).
+The runner uses GHDL by default and prints the simulator it uses (for GHDL
+also the version and backend). Questa runs only in the vendor editions of
+Lattice Diamond and Microchip Libero (`--questa lattice`,
+`--questa microchip`); any other simulator is rejected. Every simulator is
+selected by explicit absolute path in the local file
+`tools/local_tools.toml`, never from the `PATH`; the file is required (see
+the user guide, Simulation). CI writes such a file for the GHDL it
+installs.
 
 The GitHub Actions workflow runs the fast regression with GHDL and uploads the
 xUnit report and the test logs as an artifact (the full test output, without
@@ -92,7 +104,7 @@ checks that every `lm_util_lfsr` tap set is a primitive polynomial, and
 `tools/check_vhdl_std.py`, which checks that `src/` is valid VHDL-93 and
 VHDL-2008 (see [VHDL Standard](#vhdl-standard)).
 
-Vendor synthesis smoke tests for Vivado, Quartus, and Diamond are defined under
+Vendor synthesis smoke tests for Vivado, Quartus, Libero, and Diamond are defined under
 `tools/synth/`. They run locally only, using a machine-specific tool/device
 configuration, and collect synthesis reports for SRL, CDC, and clocking-sensitive
 modules.
@@ -122,8 +134,10 @@ regression compiles everything with VHDL-2008.
 CI checks the rule with `tools/check_vhdl_std.py`: it analyzes `src/` with
 GHDL `--std=93` and `--std=08` (without `-fsynopsys` or `-frelaxed`) and runs
 `ghdl --synth` on every entity in both standards, with the generics of
-`tools/check_vhdl_std_generics.toml`. To run it locally (GHDL in the `PATH`,
-or `--ghdl <path>`; `--std 93` checks one standard only):
+`tools/check_vhdl_std_generics.toml`. GHDL is never taken from the `PATH`:
+the check uses the `[ghdl]` installation of `tools/local_tools.toml` (see
+the user guide, Simulation); `--ghdl <absolute path>` replaces only its
+executable, and `--std 93` checks one standard only. To run it locally:
 
 ```sh
 python tools/check_vhdl_std.py

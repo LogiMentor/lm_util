@@ -76,7 +76,7 @@ foreach f [lsort [glob src/*.vhd]] {
 
 The exact project commands for vendor tools depend on device family and local
 installation. The local synthesis runner in `tools/synth/` generates Vivado,
-Quartus, and Diamond smoke-test scripts from versioned cases.
+Quartus, Libero and Diamond smoke-test scripts from versioned cases.
 
 ## Simulation
 
@@ -93,14 +93,45 @@ Use `--level full` for broader parameter sweeps:
 python sim/scripts/run.py --level full --clean --output-path vunit_out
 ```
 
-The runner uses GHDL when `VUNIT_SIMULATOR` is not set. VUnit on its own
-takes the first simulator it finds in the `PATH`, ModelSim before GHDL, so a
-machine with both would silently run ModelSim. To use another simulator,
-name it explicitly, for example on Windows PowerShell:
+The runner uses GHDL unless `--questa` selects a vendor edition of Questa.
+Any other simulator, preset with `VUNIT_SIMULATOR` or chosen on the VUnit
+command line, is rejected; `VUNIT_SIMULATOR` may only repeat the selection
+(`ghdl`, or `modelsim` together with `--questa`). VUnit on its own takes the
+first simulator it finds in the `PATH`, ModelSim before GHDL, so a machine
+with both would silently run ModelSim.
 
-```powershell
-$env:VUNIT_SIMULATOR = "modelsim"
-python sim\scripts\run.py --level fast --clean --output-path vunit_out
+The simulators are selected by explicit absolute path in the local,
+non-versioned file `tools/local_tools.toml` (copy
+`tools/local_tools.example.toml`; `LM_LOCAL_TOOLS` can name another file).
+The file is required: nothing is taken from the `PATH`, and relative paths
+are rejected. `sim/scripts/run.py`, `sim/scripts/check_elab_failures.py` and
+`tools/check_vhdl_std.py` share one GHDL setup:
+
+- `[ghdl]`: the GHDL installation (absolute prefix, library directories such
+  as the GNAT runtime of a GHDL release, expected version and backend, all
+  but the library directories required). The runners set the library path
+  for their own process only, before GHDL is first run, and stop if the
+  version or backend differs. `--ghdl <absolute path>` of the two check
+  scripts replaces only the executable; the library directories, the
+  environment and the version checks still apply. CI writes this table for
+  the GHDL it installs.
+- `[questa.lattice]`, `[questa.microchip]`: the `bin` directory of the
+  Questa edition shipped with Lattice Diamond (Questa Lattice OEM) or with
+  Microchip Libero (QuestaSim Pro Microchip Edition), and its license
+  variables. QuestaSim Pro 2025.x reads the license server from
+  `SALT_LICENSE_SERVER`.
+
+Questa runs only in one of these vendor editions, selected with
+`--questa`, and never from the `PATH`. `vsim -version` must exit with
+status 0 and its first line must be the exact product banner of the edition
+(`Questa Lattice OEM Edition-64 vsim <version> Simulator ...` or
+`QuestaSim Pro Microchip Edition-64 vsim <version> Simulator ...`); a full
+Questa, a ModelSim, another vendor edition, a failed probe or empty output
+is rejected:
+
+```sh
+python sim/scripts/run.py --questa lattice --level fast --clean --output-path vunit_out
+python sim/scripts/run.py --questa microchip --level fast --clean --output-path vunit_out
 ```
 
 At start the runner prints the simulator it uses, and for GHDL the version
@@ -144,13 +175,22 @@ Run a single vendor-sensitive case:
 python tools\synth\run_vendor_synth.py --config tools\synth\local.toml --target vivado-artix7 --case delay_srl_32x8_depth32_boundary
 ```
 
-The reference targets are `vivado-artix7` (Vivado 2023.1, `xc7a35tcsg324-1`)
-and `quartus-max10` (Quartus Prime Lite 23.1std, MAX 10 `10M08SAE144C8G`) of
-`tools/synth/local.example.toml`. Run the CDC structural and constraint
-checks, then the negative cases, on both:
+The reference targets of `tools/synth/local.example.toml` are:
+
+| Target | Tool | Device |
+| --- | --- | --- |
+| `vivado-artix7` | Vivado 2024.1 | `xc7a35tcsg324-1` |
+| `quartus-cyclonev` | Quartus Prime Lite 25.1std | Cyclone V `5CSEMA5F31C6` |
+| `diamond-ecp5-synplify` | Lattice Diamond 3.14, Synplify Pro | ECP5 `LFE5U-25F-6BG381C` |
+| `diamond-ecp5-lse` | Lattice Diamond 3.14, LSE | ECP5 `LFE5U-25F-6BG381C` |
+| `libero-polarfire` | Libero SoC 2026.1, Synplify Pro | PolarFire `MPF100T-FCG484-1` |
+
+`tools/synth/README.md` lists the exact versions and the host of the last
+verification. Run the CDC structural and constraint checks, then the
+negative cases, on all of them:
 
 ```powershell
-python tools\synth\run_vendor_synth.py --config tools\synth\local.toml --target vivado-artix7 --target quartus-max10 --tag cdc --tag negative
+python tools\synth\run_vendor_synth.py --config tools\synth\local.toml --tag cdc --tag negative
 ```
 
 By default reports are written under the `output_dir` configured in
@@ -270,8 +310,9 @@ before any intermediate computation. The exact rounding assumes that `real`
 is IEEE 754 binary64 with round to nearest and that every intermediate
 operation is rounded on its own (no fused multiply-add, no reassociation,
 no extended precision); the VHDL standard does not require binary64 in
-every case. It is verified with GHDL 6.0.0 (LLVM backend), not with Vivado
-Simulator or Questa/ModelSim. The testbench compares the function with exact
+every case. It is verified with GHDL 6.0.0 (LLVM backend), Questa Lattice
+OEM Edition 2024.2 and QuestaSim Pro Microchip Edition 2025.3 (fast
+regression), not with the Vivado simulator. The testbench compares the function with exact
 reference vectors generated by `sim/scripts/string_format_vectors.py`
 (Python `decimal`, fixed seed).
 
@@ -311,10 +352,11 @@ own and ignores the rest:
 
 | Tool | Attributes used | Verified |
 | --- | --- | --- |
-| Xilinx Vivado | `async_reg = "true"`, `shreg_extract = "no"`, `keep = "true"` | Vivado 2023.1, `xc7a35tcsg324-1` |
-| Intel Quartus | `altera_attribute` with `SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS`, `AUTO_SHIFT_REGISTER_RECOGNITION OFF`; keep through `syn_keep` | Quartus Prime Lite 23.1std, MAX 10 `10M08SAE144C8G` |
-| Synplify Pro / Lattice LSE | `syn_preserve = true`, `syn_srlstyle = "registers"`, `syn_keep = true` | Not verified |
-| Synplify Pro for Microchip Libero | same as Synplify Pro | Not verified |
+| Xilinx Vivado | `async_reg = "true"`, `shreg_extract = "no"`, `keep = "true"` | Vivado 2024.1, `xc7a35tcsg324-1` (earlier: 2023.1) |
+| Intel Quartus | `altera_attribute` with `SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS`, `AUTO_SHIFT_REGISTER_RECOGNITION OFF`; keep through `syn_keep` | Quartus Prime Lite 25.1std, Cyclone V `5CSEMA5F31C6` (earlier: 23.1std, MAX 10) |
+| Lattice LSE | `syn_preserve = true`, `syn_srlstyle = "registers"`, `syn_keep = true` | Diamond 3.14, ECP5 `LFE5U-25F-6BG381C`: structure only |
+| Synplify Pro for Lattice | same as LSE | Diamond 3.14, ECP5: structure only; fails for `lm_util_ccd_resync`, `lm_util_ccd_sync_bus` and `lm_util_async_reset` (see below) |
+| Synplify Pro for Microchip Libero | same as LSE | Libero SoC 2026.1, PolarFire `MPF100T-FCG484-1`: structure only |
 
 "Verified" means that `tools/synth/run_vendor_synth.py` synthesizes every
 synchronizer of the modules above with that tool and device and checks the
@@ -328,9 +370,19 @@ register, no invalid or ignored exception) first requires a complete
 netlist or report: an empty, truncated or gutted report fails the run with
 `LM_ERROR`. This detects damaged or unrecognized reports, not a report
 edited so that it stays well formed; `tools/synth/README.md` lists exactly
-what is checked. The Synplify Pro / Lattice LSE attributes follow the vendor
-documentation; no licensed Lattice or Microchip tool was available to verify
-them, and the Lattice constraint examples are not verified either.
+what is checked. With Diamond and Libero "structure only" means that every
+stage is a slice flip-flop (`FD1*`/`FL1*` outside the I/O logic, `SLE`)
+and no shift register or RAM is inferred; these modules publish no Diamond
+or Libero constraint example, so no constraint is checked with those
+tools. Synplify Pro for Lattice packs a stage driven by a top-level port
+into an input register (`IFS1P3DX`) and a stage driving one into the
+output register of the I/O logic: in the synthesis cases this happens to
+the stages of `lm_util_ccd_resync`, `lm_util_ccd_sync_bus` and
+`lm_util_async_reset`, whose attributes do not prevent it. The CDC units to be deprecated
+(`lm_util_ccd_resync`, `lm_util_ccd_sync_bus`, `lm_util_ccd_sync_pulse` and
+`lm_util_async_reset`, but not `lm_util_ccd_switch`; issue "Deprecate
+lm_util_ccd_* clock-domain-crossing units and lm_util_async_reset") are not
+changed.
 
 The attributes only prevent structural mangling (SRL packing, register
 merging) and help MTBF analysis. The crossing paths themselves must be

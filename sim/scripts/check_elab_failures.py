@@ -14,7 +14,6 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,6 +27,8 @@ SRC_DIR = ROOT_DIR / "src"
 LOG_ROOT = ROOT_DIR / "sim" / "work" / "elab_checks"
 # test-only entities that call library functions at elaboration
 ELAB_DIR = ROOT_DIR / "sim" / "elab"
+sys.path.insert(0, str(ROOT_DIR / "tools"))
+from lm_local_tools import ToolSetupError, setup_ghdl  # noqa: E402
 LIBRARY = "lm_util_lib"
 GHDL_FLAGS = ["--std=08", "-fsynopsys", "-frelaxed", f"--work={LIBRARY}"]
 
@@ -154,7 +155,12 @@ def check(ghdl: str, workdir: Path, case: Case, log_dir: Path, index: int) -> bo
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--ghdl", default="ghdl", help="GHDL executable")
+    parser.add_argument(
+        "--ghdl",
+        default=None,
+        help="absolute path of a GHDL executable that replaces the one of the [ghdl] table "
+        "of tools/local_tools.toml (its lib_dirs, env and version checks still apply)",
+    )
     parser.add_argument("--workdir", type=Path, default=None, help="GHDL work directory (default: temporary)")
     parser.add_argument(
         "--log-dir",
@@ -164,9 +170,10 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    ghdl = shutil.which(args.ghdl)
-    if ghdl is None:
-        print(f"GHDL executable not found: {args.ghdl}")
+    try:
+        ghdl = setup_ghdl(args.ghdl)
+    except ToolSetupError as exc:
+        print(f"ERROR: {exc}")
         return 1
 
     with tempfile.TemporaryDirectory(prefix="lm_elab_") as tmp:

@@ -19,8 +19,89 @@
 - Coding standard: new rule R140 with the VHDL-2008 constructs it excludes
   and their alternatives; R80 no longer recommends `process(all)` for RTL.
 
+### Tools
+
+- Vendor synthesis runner (`tools/synth/run_vendor_synth.py`):
+  - new targets: Lattice Diamond with Synplify Pro and with LSE (ECP5), and
+    Microchip Libero with Synplify Pro (PolarFire), with the same structural
+    checks as Vivado and Quartus (synchronizer chains, no shift register,
+    register count, no warning) and report completeness checks. Diamond
+    cases run one at a time on a host (single-seat license);
+  - constraint examples for Libero (`Libero (SDC):`) and Diamond
+    (`Diamond (LPF):`): SmartTime checks the objects and lists the
+    exceptions; TRACE must score items under every Diamond preference;
+  - Vivado and Quartus fail a constraint example that another constraint
+    overrides, such as clock groups (Vivado methodology check TIMING-24,
+    Quartus exception status `Fully overridden`), and Quartus checks that
+    `set_max_skew` is reported;
+  - each target can set up its own tool environment (`env_script`,
+    `env_unset`, `env`); every result records the host and the tool
+    versions read from its logs;
+  - warnings that a tool emits for the attributes of another tool can be
+    allowed per tool (`[allowed_warnings]` in `cases.toml`);
+  - a case declares the complete set of checks expected to fail
+    (`expect_failed_checks`), each with a regex that its whole detail must
+    match (exact counts, rows and statuses); any other failing check, or a
+    declared one with another detail, fails the case, and the description
+    gives the cause of every expected failure. A negative report case
+    declares the checks its corruption invalidates: the original reports
+    must pass the normal evaluation first, exactly these checks must report
+    the expected error and every other check is judged as in a normal run.
+    A case that expects a tool failure lists the complete set of error
+    lines (`expect_tool_errors`, fatal and crash messages included) and
+    the ordinary failure status (`expect_tool_status`); a tool terminated
+    by a signal fails every case, also when a shell launcher reports it
+    as 128 + N, and is never retried;
+    a TRACE report must be complete (both analyses, every preference
+    section with its items scored, the final setup-and-hold summary), and
+    an untimed Diamond path needs positive evidence of its declared reason
+    (`because`: `BLOCK ASYNCPATHS`, unrelated clocks or a `BLOCK`
+    preference); the Quartus project SDC holds the same clocks, groups and
+    constraint commands as the constraint check; `[run] lock_dir` must be
+    absolute; protected simulator environment names are compared without
+    regard to letter case;
+  - the Diamond netlist is traversed from the case top, and a synchronizer
+    stage in the I/O logic fails its chain check also when its primitive is
+    a slice flip-flop type (`FD1P3DX` in `<port>_MGIOL`); `preference_checks`
+    check the score of single Diamond preferences;
+  - each vendor command runs in its own process group: Ctrl-C, `SIGTERM`
+    or `SIGHUP` stop and reap it (further signals deferred, then ignored),
+    and the Diamond lock (host-wide, `/tmp` by default, a regular file of
+    the running user, no symbolic link) is inherited by the vendor
+    processes and never unlocked explicitly; exclusive (Diamond) targets
+    run on POSIX hosts only; each campaign writes to a new, unique
+    directory which, with both summaries, must be ignored by Git when it
+    is inside the repository; a target environment without `PATH` needs
+    absolute executables;
+  - reference targets: Vivado 2024.1 (Artix-7), Quartus Prime Lite 25.1std
+    (Cyclone V, previously MAX 10 with 23.1std), Diamond 3.14 (ECP5),
+    Libero SoC 2026.1 (PolarFire);
+  - new cases: a two-clock constraint fixture with examples for the four
+    vendors, and Diamond cases that record how TRACE treats the asynchronous
+    assertion of a reset synchronizer (see `tools/synth/README.md`).
+- Simulation (`sim/scripts/run.py`), the elaboration checks
+  (`sim/scripts/check_elab_failures.py`) and the VHDL standard check select
+  GHDL and the vendor Questa editions by explicit absolute path in
+  `tools/local_tools.toml` (required; nothing is taken from the `PATH`) and
+  share one GHDL setup (library directories, version and backend checks,
+  also with a `--ghdl` executable override, which checks the exact version
+  token and the code-generator line). The `env` tables of the
+  configuration may not set `PATH`, the library search path or `VUNIT_*`
+  variables, the validated paths are set after them, and `run.py` checks
+  that VUnit resolved the validated executable. Questa runs only when
+  `vsim -version` succeeds, its first line is the exact banner of Questa
+  Lattice OEM Edition or QuestaSim Pro Microchip Edition, and no other
+  Questa or ModelSim product banner appears on stdout or stderr; any other
+  simulator selection is rejected.
+- Unit tests of the runner logic (`tools/tests/`, no vendor tool needed).
+
 ### CI
 
+- The vendor synthesis dry run generates the scripts of every case for
+  every example target, and the unit tests of `tools/tests/` run in the
+  safety job.
+- The GHDL jobs write an explicit `[ghdl]` configuration for the installed
+  GHDL 6.0.0 (LLVM backend) instead of relying on the `PATH`.
 - New job: `tools/check_vhdl_std.py` analyzes `src/` with GHDL `--std=93`
   and `--std=08`, without `-fsynopsys` or `-frelaxed`, and runs
   `ghdl --synth` on every entity in both standards with the generics of

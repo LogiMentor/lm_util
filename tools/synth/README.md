@@ -4,8 +4,8 @@ This directory contains a local-only synthesis campaign runner for FPGA vendor
 tools. The goal is to verify that selected `lm_util` modules are accepted by
 vendor synthesis and that sensitive structures are inferred as intended.
 
-The campaign is not part of GitHub Actions because Vivado, Quartus, and Diamond
-are machine-specific and often licensed. The repo stores the test cases and the
+The campaign is not part of GitHub Actions because Vivado, Quartus, Libero and
+Diamond are machine-specific and often licensed. The repo stores the test cases and the
 runner; each developer or CI machine provides its local tool configuration.
 
 ## Files
@@ -15,6 +15,7 @@ runner; each developer or CI machine provides its local tool configuration.
 | `run_vendor_synth.py` | Python runner, standard library only. |
 | `cases.toml` | Versioned synthesis cases, structural checks and report hints. |
 | `negative/` | Test-only entities for the negative cases; not part of the library. |
+| `fixtures/` | Test-only entities for the constraint and Diamond reset cases; not part of the library. |
 | `local.example.toml` | Example local tool/part configuration. |
 
 ## Quick Start
@@ -38,8 +39,76 @@ python tools\synth\run_vendor_synth.py --config tools\synth\local.toml --dry-run
 python tools\synth\run_vendor_synth.py --config tools\synth\local.toml
 ```
 
-Results are written below `vendor_synth_out/<timestamp>/` unless overridden by
-`--out`. Each target/case directory contains generated vendor scripts, logs,
+## Targets and Tool Environment
+
+Each `[[targets]]` entry of the local configuration names a tool kind
+(`vivado`, `quartus`, `diamond`, `libero`), its executable and its device
+options (see `local.example.toml`). Vendor tools often need their own
+environment, and the environments of two vendors may conflict (for example
+a preloaded C++ runtime that one tool needs and another rejects). Each
+target can therefore set up its own environment, used for that target only:
+
+| Key | Effect |
+| --- | --- |
+| `env_script` | Shell script sourced (POSIX only) before the tool runs; the environment it leaves is used. |
+| `env_unset` | Variables removed from the environment (applied first). |
+| `env` | Variables set or replaced (applied last, in order). `~` and `$VAR` are expanded against the environment built so far (after `env_unset`, `env_script` and the previous entries), never against the runner environment; an undefined variable is an error. |
+| `exclusive` | `true`: one case at a time on this host, across runner processes (POSIX only). |
+
+Diamond targets are always exclusive: Diamond is commonly licensed for one
+user, and a second run started while the first holds the seat fails
+("Licensed number of users already reached"). The runner waits on a lock
+file instead. The lock file lives in one host-wide directory (`/tmp`, or
+`[run] lock_dir`), not in the per-user temporary directory; `lock_dir`
+must be an absolute path (`~` is expanded), because a relative one would
+give runners started from different directories different locks. Since
+the lock file must belong to the user who runs the campaign, two users
+cannot share one lock file: each uses a `lock_dir` of their own, which
+serializes the runs of one user only. It is opened
+without following a symbolic link and must be a regular file with a single
+link, owned by the user who runs the campaign (a lock file of another user
+is refused: set `[run] lock_dir` to a directory of your own); its mode is
+set to 0600 on the verified descriptor. Each vendor command runs in its
+own process group and inherits the locked descriptor, which the runner
+closes but never unlocks: the lock stays held until the last vendor
+process of the case exits, even if the runner is killed. On Ctrl-C,
+`SIGTERM` or `SIGHUP` the runner stops and reaps the whole process group
+of the running case (`SIGTERM`, then `SIGKILL` after 20 s) before it
+writes the summary of the cases run so far; further termination signals
+are deferred while the group is stopped, and then ignored. Processes that
+a vendor tool leaves behind after a normal exit are stopped too.
+
+Exclusive execution, and with it every Diamond target, is supported on
+POSIX hosts only: on Windows such a case ends with status `error`. Windows
+has no process-group cleanup either; there the runner stops only the
+vendor process it started.
+
+A Diamond target selects the synthesis engine with `synthesis = "synplify"`
+or `synthesis = "lse"`; the two are separate flavors (`diamond_synplify`,
+`diamond_lse`) that cases can address in `tools` and `expect_*_checks`,
+next to the tool kind `diamond`. `strategy = { key = value }` adds Diamond
+strategy settings (`prj_strgy set_value`), and a case can add its own with
+`diamond_strategy`.
+
+Every result records the host name and the exact tool versions read from
+the logs of the case (`host` and `tool_version` in `summary.json`), and
+`summary.md` starts with the host and a table of the tool versions per
+target. These results stay local (`vendor_synth_out/` is ignored by Git):
+machine host names must not appear in the repository, so a result copied
+into a committed file names the machine with a generic label, such as
+"LogiMentor reference workstation".
+
+## Results
+
+Results are written below `vendor_synth_out/<timestamp>_<suffix>/` unless
+overridden by `--out` or `[run] output_dir`. Each campaign gets a new
+directory, created atomically with a unique suffix, so concurrent runs
+never share one. The results record the host name and local paths: a
+campaign directory inside the repository, and both summary paths in it,
+must be ignored by Git (`vendor_synth_out/` is); the runner checks the
+actual campaign directory, `summary.json` and `summary.md` against the
+ignore rules (negated patterns included) and otherwise removes the new
+directory and stops before it writes anything. Each target/case directory contains generated vendor scripts, logs,
 reports, and a `case.json` descriptor. The top-level `summary.json` and
 `summary.md` collect the run status, result directory, and a short failure note
 when the vendor tool exits before reports are produced.
@@ -55,15 +124,53 @@ concrete top-level ports. This avoids relying on different vendor command-line
 syntaxes for VHDL generics and prevents the logic from being optimized away as a
 no-port design.
 
+## Verified On
+
+Only the five reference targets below have been run, on the LogiMentor
+reference workstation (Linux 6.8). Every case of `cases.toml` passed on
+each of them, on the first run: within the two campaigns cited below, no
+individual case needed a rerun or a retry.
+
+- `quartus-cyclonev`, `diamond-ecp5-synplify` and `diamond-ecp5-lse`:
+  rerun on 2026-12-20 with the current runner, which checks complete
+  TRACE reports and positive evidence for untimed Diamond paths, and
+  gives the Quartus project SDC the clocks and constraints of the
+  constraint check.
+- `vivado-artix7` and `libero-polarfire`: from the previous full
+  campaign of 2026-12-20. The changes made after it (TRACE and untimed
+  path checks for Diamond, the Quartus project SDC, the absolute
+  `[run] lock_dir`, letter case of the protected simulator environment
+  names) do not touch how Vivado and Libero cases are run or judged.
+
+Earlier campaigns of the same day had two `diamondc` crashes (signal 11)
+after Map, in `ncd2vdb`, on different cases; the runner fails every case
+whose tool is terminated by a signal, and both cases passed when run
+again.
+
+| Target | Tool versions (from the logs) | Device | Cases |
+| --- | --- | --- | ---: |
+| `vivado-artix7` | Vivado v2024.1 (64-bit), SW Build 5076996 | `xc7a35tcsg324-1` | 27 |
+| `quartus-cyclonev` | Quartus Prime 25.1std.0 Build 1129 SC Lite Edition | `5CSEMA5F31C6` | 32 |
+| `diamond-ecp5-synplify` | Diamond 3.14.0.75.2, Synplify Pro V-2023.09L-2 | `LFE5U-25F-6BG381C` | 32 |
+| `diamond-ecp5-lse` | Diamond 3.14.0.75.2, LSE 3.14.0.75.2 | `LFE5U-25F-6BG381C` | 31 |
+| `libero-polarfire` | Libero SoC 2026.1.0.17, Synplify Pro Y-2026.03M | `MPF100T-FCG484-1` | 24 |
+
+The other targets of `local.example.toml` (`vivado-ultrascale`,
+`quartus-max10`) are examples, not verified: the CI dry run only generates
+their scripts (as for every target), which shows that the scripts can be
+written, not that the tool accepts them or that any check passes. The
+MAX 10 results of earlier versions were obtained with Quartus Prime Lite
+23.1std and have not been repeated with 25.1std.
+
 ## Status Meaning
 
 | Status | Meaning |
 | --- | --- |
-| `passed` | Tool returned success, every structural check passed and every report hint matched. For a negative case: every check listed in `expect_failed_checks` failed. |
+| `passed` | Tool returned success, every structural check passed and every report hint matched. With `expect_failed_checks`: exactly the declared checks failed, each with a detail that matches its regex as a whole. A `test_corrupt` case: the original reports passed the normal evaluation, exactly the declared checks report the expected `LM_ERROR` and every other check is judged as in a normal run. An `expect_tool_errors` case: the tool exited with the declared ordinary failure status (`expect_tool_status`) and its logs carry exactly the declared error lines. |
 | `review` | Structural checks passed (or the case has none) but a report hint regex was not found. Inspect reports manually. |
-| `failed` | Tool returned a non-zero exit code, a structural check failed, a report could not be evaluated (`LM_ERROR`), the check report is missing or incomplete, or a negative case did not fail as expected. |
-| `error` | Script generation failed (for example a missing extra file). |
-| `skipped` | Tool executable was not found. |
+| `failed` | Tool returned a non-zero exit code or was terminated by a signal (always a failure, whatever the case expects; a status of 128 + N from a shell launcher counts as signal N on POSIX), a structural check failed that the case does not declare, a declared failure has another detail, a report could not be evaluated (`LM_ERROR`), the check report is missing, incomplete or lists a check twice, or a negative case did not fail as declared. |
+| `error` | Script generation failed (for example a missing extra file), or a case with checks has none for the tool of the target (restrict it with `tools`). |
+| `skipped` | Tool executable was not found: an absolute path that does not exist, or a name not found in the `PATH` of the target environment (a target environment without `PATH` needs an absolute executable; the `PATH` of the runner is never searched). |
 | `planned` | Generated in `--dry-run` mode. |
 
 The run exits with a non-zero code when any case is `failed` or `error`.
@@ -78,7 +185,7 @@ way is run once more, and the first failure is kept under `retries` in
 
 Cases may declare synchronizer `chains`, `no_shift_register = true`,
 `registers = <n>` and `no_warnings = [<source>, ...]`. These checks never look
-at the generated scripts; only `no_warnings` reads the Vivado log:
+at the generated scripts:
 
 - Vivado: after `synth_design`, a Tcl query on the netlist writes
   `reports/lm_checks.txt`. For each chain, the cells whose leaf name is
@@ -91,8 +198,10 @@ at the generated scripts; only `no_warnings` reads the Vivado log:
   `CRITICAL WARNING:` line of `vivado.log` names one of the listed source
   files (matched by file name).
 - Quartus: the flow runs Analysis & Synthesis, the Fitter and
-  `report_metastability` in the Timing Analyzer, with the case `clocks`
-  declared in a generated SDC (several clocks are asynchronous groups). For
+  `report_metastability` in the Timing Analyzer, with a generated project
+  SDC that holds the case `clocks` and the constraint commands of the
+  case; the clocks are declared as asynchronous groups only when the case
+  sets `constraint_clock_groups = true`. For
   each chain, the registers listed as synchronization registers must match
   the expected count (`chain:<label>:count`) and be identified as
   `User Specified` (`chain:<label>:synchronizer`), that is through the
@@ -103,6 +212,52 @@ at the generated scripts; only `no_warnings` reads the Vivado log:
   value. `no_warnings` requires that no `Warning (<id>)` or
   `Critical Warning (<id>)` message of the Analysis & Synthesis report names
   one of the listed source files.
+- Diamond (Synplify Pro or LSE): the flow runs Synthesis, Translate and Map
+  (and Place & Route and TRACE when the case has timing checks), then
+  `ldbanno -noslice` writes a primitive-level netlist of the mapped design.
+  The netlist is traversed from the case top, instance by instance (a
+  module that is not instantiated contributes nothing, one instantiated
+  twice contributes twice); ldbanno wraps each register primitive in a
+  small module, and the register is the primitive of that wrapper. A chain
+  register is an `FD1*`/`FL1*` slice flip-flop whose leaf name is the
+  signal name with an optional index or the suffix that synthesis adds to
+  a bit (`_i0`, `_78`, `_0__70` for LSE). An I/O register fails
+  `chain:<label>:cell_type`: an `IFS1*`/`OFS1*` primitive, or any register
+  inside an I/O logic block (`<port>_MGIOL`, where the output register is
+  an `FD1P3DX`). Synplify names a register packed into an I/O cell
+  `<signal>io`, which is matched for that reason. `no_shift_register` requires that the Design Summary of
+  the map report counts no SLICE as RAM, no distributed RAM, no shift
+  register and no block RAM; `registers` compares its `Number of registers`.
+  `no_warnings` reads the Synplify log (`@W:` lines) or the LSE log
+  (`WARNING -` lines). LSE names the source file only in analysis warnings;
+  its elaboration and optimization warnings name the instance path, so a
+  warning naming the case instance (`\inst_dut/`) counts as well.
+- Libero (Synplify Pro, PolarFire): the flow runs SYNTHESIZE, and
+  PLACEROUTE and VERIFYTIMING when the case has constraint examples. The
+  checks read the synthesized netlist `synthesis/lm_synth_top.vm`: a chain
+  register is an `SLE` cell (a `RAM*` cell matching the chain fails
+  `cell_type`), `registers` counts the `SLE` cells and `no_shift_register`
+  requires no `RAM*` cell. `no_warnings` reads the Synplify log.
+
+Synplify warns (MT420, MT529) about clocks it has to infer, naming the
+source file; the runner gives it the case clocks (`create_clock` in a
+synthesis constraint file) for that reason. LSE gets none: from an LSE
+constraint file it writes preferences of its own into the map input
+(`BLOCK ASYNCPATHS`, `BLOCK RESETPATHS` and a `CLKSKEWDIFF` that relates
+the clocks), which changes what TRACE times.
+
+### Allowed warnings
+
+The attribute block of a CDC unit carries the attributes of every tool,
+and a tool may warn about the ones it does not know. The top-level
+`[allowed_warnings]` table of `cases.toml` lists, per tool kind or flavor,
+regular expressions of the warnings that `no_warnings` accepts; the check
+detail counts them apart and lists the message identifiers of the others
+(`warnings=<n> allowed=<n> ids=<id>,...`: `Synth 8-614` for Vivado, `10492`
+for Quartus, `CG296` for Synplify, the leading words of the message for
+LSE). Quartus warns (10335) about `async_reg`, `shreg_extract`,
+`syn_srlstyle` and `syn_useioff`; the other tools accept the attribute
+block without a warning.
 
 ### Report completeness
 
@@ -120,10 +275,19 @@ netlist or the report is complete; otherwise the check fails with an
 | Quartus `no_shift_register`, `registers`, `no_warnings` | The Analysis & Synthesis report starts with its title, lists the summary and messages panels in the table of contents, contains every panel of the table of contents, has a complete summary panel with a successful status, and ends with the end of processing. If the "Registers Packed Into Inferred Megafunctions" panel is present it must be a complete table (see below); a valid report without that panel, and without it in the table of contents, passes. |
 | Quartus `chain:*` | The metastability report has the MTBF summary, as many chains as `Number of Synchronizer Chains Found`, a `Statistics` table, present and complete, for each chain, and each chain has its identification method and as many registers as its chain length. |
 | Quartus `constraints:listed`, `constraints:valid` | The exceptions report states that no exceptions were found, or has a complete `Report Exceptions Summary` table. |
-| Quartus `constraints:not_ignored` | The ignored-constraints report states `No constraints were ignored.` (pass) or lists SDC commands (fail). |
+| Quartus `constraints:not_ignored` | The ignored-constraints report states `No constraints were ignored.` (pass) or lists ignored SDC commands (fail; the detail names each command with its targets). |
+| Quartus `constraints:not_overridden` | As `constraints:listed`; a row whose status contains `overridden` fails, and the detail lists every such row as `<status>: <command> <from> -> <to>`. |
+| Quartus `constraints:max_skew_reported` | The max skew report states `Nothing to report.` (fail, `report=empty`) or has a complete `Report Max Skew` table with a `set_max_skew` row. |
+| Vivado `constraints:not_overridden` | The methodology report written by `report_methodology -checks {TIMING-24}` is parsed in Python: it must have its title, a summary that names the TIMING-24 check with a violation count, a closed summary table whose TIMING-24 row (if any) gives the same count, and a details section with its underline and one complete record per violation, numbered from 1 (identifier and severity, description, message with the overridden constraint position, related violations). Any violation fails; the detail gives the count and the overridden positions. |
+| Diamond `chain:*` | The `ldbanno` netlist exists, is not empty, has the top module and at least one register below it (traversed from the top), and is closed (`endmodule`). Registers inside an I/O logic block (`<port>_MGIOL`), in a wrapper or directly, count as I/O registers. |
+| Diamond `registers`, `no_shift_register`, `constraints:valid` | The map report starts with its title, has the Design Summary with every resource line read, reports 0 errors and ends with the run time summary. |
+| Diamond `no_warnings` | Synplify: the log has the `#Build: Synplify` line, no `@E:` line and ends with the closing banner. LSE: the log has the version line, no `ERROR -` line and the LSE elapsed time. |
+| Diamond constraint and `timing:*` checks | The TRACE report has its setup and hold parts, each with its report summary, clock-domain analysis and complete timing summary; every preference section states its items scored and both parts list the same preferences; the report ends with the complete setup-and-hold summary. Each timing preference lists as many paths as it scores (up to the `-v` limit), so a path that is not listed is not timed. An untimed path also needs positive evidence of the reason (below). |
+| Libero `chain:*`, `registers`, `no_shift_register` | The Synplify netlist exists, is not empty and has the top module with at least one cell, and the Synplify log is complete (as for Diamond). |
+| Libero constraint checks | The SmartTime script wrote its check file with every expected check (objects and application of each constraint, and the listing); each missing check fails with an `LM_ERROR`. |
 | Every case | `reports/lm_checks.txt` reports every check the case defines; a missing check is an `LM_ERROR`. |
 
-A complete table panel is what Quartus Prime Lite 23.1std writes: a border,
+A complete table panel is what Quartus Prime Lite 23.1std and 25.1std write: a border,
 the expected column header, a border, at least one data row with as many
 cells as the header, and a closing border (the summary panel is a two-column
 property table without a header). A border is a whole line made of runs of
@@ -139,7 +303,7 @@ or chain `Statistics` panel is an `LM_ERROR` too (case
 
 What the completeness check guarantees: a check that concludes an absence
 reads a netlist or report that has the structure of a complete, successful
-run as Vivado 2023.1 and Quartus Prime Lite 23.1std write it. An empty,
+run as the tool versions of the "Verified on" table write it. An empty,
 truncated or gutted report, a report in a format the runner does not
 recognize, or a check missing from the check report fails the case instead
 of passing it.
@@ -154,24 +318,79 @@ rather than a result, and the format has to be checked before it is
 accepted. The structural checks do not prove the synthesized function
 either; they only show the inference of the checked structures.
 
-### Negative cases
+### Expected failures and negative cases
 
-Negative cases (`tags = ["negative"]`) list the checks they must fail in
-`expect_failed_checks`. They use test-only entities under `negative/`,
-compiled only for their own case through `extra_files`. To see the checks
-fail as regular cases:
+A case that must make some checks fail declares the complete set of them
+in `expect_failed_checks`, per tool kind or flavor (the flavor entry
+wins), each with a regular expression that its whole detail must match:
+the evidence of the intended condition, with exact counts, rows and
+statuses, not just a failure. For example the fixture clock-group case
+expects Quartus `constraints:not_overridden` to list exactly its four
+exceptions, each `Fully overridden`, and the LFSR case expects the exact
+register count and the exact list of warning identifiers of each tool.
+Any failing check that is not declared fails the case, and so does a
+declared one whose detail does not match; there are no name-only
+allowances. The description of the case gives the cause of every
+expected failure (it is written to `case.json`). An expectation that names
+a check the tool does not report fails the case, so does a missing check
+or an `LM_ERROR`.
+
+Negative cases (`tags = ["negative"]`) use test-only entities under
+`negative/` and `fixtures/`, compiled only for their own case through
+`extra_files`. To see the checks fail as regular cases:
 
 ```powershell
 python tools\synth\run_vendor_synth.py --config tools\synth\local.toml --tag negative --ignore-expected-failures
 ```
 
 The `neg_report_*` cases check the report completeness. They synthesize a
-real design, then `test_corrupt` empties or truncates one report (after the
-tool run: a file of the case directory, such as the Quartus Analysis &
-Synthesis report or `vivado.log`) or runs the checks without a design or
-with an empty ignored-exceptions report (Vivado, inside the script). They
-pass only if the run fails with the `expect_error` message. `test_corrupt`
-is meant for negative cases only.
+real design, then `test_corrupt` empties, truncates or deletes one report
+(after the tool run: a file of the case directory, such as the Quartus
+Analysis & Synthesis report or `vivado.log`) or runs the checks without a
+design or with an empty ignored-exceptions report (Vivado, inside the
+script). Before the corruption the original reports must pass the normal
+evaluation (the same checks and completeness validators as a normal run,
+kept in `reports/lm_checks_original.txt`; Vivado checks the open design
+and the ignored-exceptions report in its script, as
+`test_corrupt:original`), and the corrupted report its own completeness
+check; a report without the panel to corrupt fails the case with a
+`test_corrupt:` message. `test_corrupt.invalidates` declares the checks
+that the corruption invalidates: exactly these must report an `LM_ERROR`
+that contains `expect_error`, and every other check must pass (or fail as
+declared), so an unrelated failure or a missing check fails the case.
+`test_corrupt` is meant for negative cases only.
+
+A case that must fail in the vendor tool itself (for example
+`neg_cdc_fixture_libero_pin_colon`, an SDC error that stops the Libero
+flow) lists in `expect_tool_errors` the regular expressions of the
+complete set of error lines of its logs, and in `expect_tool_status` the
+ordinary failure exit status of the tool (1 for Libero). Each regex must
+match a line, and every error line must match one of them, so an
+unrelated fatal error fails the case. Error lines are the lines that
+start with an error, fatal error or critical warning in any case
+(`Error:`, `ERROR -`, `error:`, `FATAL:`, `Fatal Error`, `LM_ERROR`) and
+the lines that report a crash anywhere (segmentation fault, core dump,
+abnormal program termination, `Killed` from a shell), compared with
+single spaces.
+
+A vendor tool terminated by a signal fails every case. Some vendor tools
+start through shell launchers that do not `exec` the real program: a
+signal of the program then reaches the runner as exit status 128 + N
+(137 for `SIGKILL`, 139 for `SIGSEGV`), which the runner treats as
+signal N on POSIX. The termination of each command is classified as soon
+as it exits, before any retry: a command terminated by a signal is never
+retried. A transient failure (a file that could not be read, for
+example) is retried once; the logs of the failed attempt are kept as
+`stdout.attempt1.txt` and `stderr.attempt1.txt`, and its message is
+recorded in `retries`.
+
+The runner logic itself (evaluation of expected failures, report parsers,
+netlist traversal, environment, output directories, lock and termination)
+has unit tests that need no vendor tool:
+
+```sh
+python -m unittest discover -s tools/tests
+```
 
 A Quartus target whose family or device is not installed stops with an
 `LM_ERROR` message naming the missing family or device; a missing Vivado part
@@ -180,12 +399,16 @@ is reported the same way.
 ## Constraint Example Checks
 
 A case can list published constraint examples in `constraints`: a module
-header (`"src/<module>.vhd"`, the commands under its `Vivado (XDC):` and
-`Quartus (SDC):` headings) or a user guide block (`"docs/user_guide.md#name"`,
-the fenced block after a `<!-- constraints: name -->` marker). The runner
-applies them on a timing netlist that defines only the case clocks (and
-asynchronous clock groups when `constraint_clock_groups = true`), then
-checks:
+header (`"src/<module>.vhd"`, the commands under its `Vivado (XDC):`,
+`Quartus (SDC):`, `Libero (SDC):` and `Diamond (LPF):` headings) or a user
+guide block (`"docs/user_guide.md#name"`, the fenced block after a
+`<!-- constraints: name -->` marker). Every tool the case runs on must find
+an example, unless `constraint_tools` restricts the examples to some tool
+kinds. The runner applies them on a timing netlist that defines only the
+case clocks (and asynchronous clock groups when
+`constraint_clock_groups = true`). For Quartus the project SDC, which the
+fitter and the metastability report read, holds the same clocks, groups
+and commands, so all three see the same timing. For Vivado and Quartus it checks:
 
 - `constraint:<source>:<n>:objects`: every `get_*` collection of the command
   is non-empty, so a renamed signal is reported instead of silently matching
@@ -193,19 +416,114 @@ checks:
 - `constraint:<source>:<n>:applied`: the command runs without a Tcl error;
 - `constraints:listed`: `report_exceptions` lists one exception per
   `set_false_path`/`set_max_delay`/`set_min_delay`/`set_multicycle_path`;
-- `constraints:not_ignored`: no exception is ignored or overridden
+- `constraints:not_ignored`: no exception is ignored
   (Vivado `report_exceptions -ignored`, Quartus `report_sdc -ignored`);
+- `constraints:not_overridden`: no exception is overridden by another
+  constraint, such as clock groups or a false path (Vivado methodology
+  check TIMING-24; Quartus exceptions whose status is `Fully overridden` or
+  `Partially overridden`, which `report_sdc -ignored` does not list);
 - `constraints:valid` (Quartus): no exception has status `Invalid`;
 - `constraints:bus_skew_reported` (Vivado, examples with `set_bus_skew`):
-  `report_bus_skew` lists the constraint.
+  `report_bus_skew` lists the constraint;
+- `constraints:max_skew_reported` (Quartus, examples with `set_max_skew`):
+  `report_max_skew` lists a `set_max_skew` row.
+
+For Libero the examples go into the SDC file of Place and Route and Verify
+Timing (the SDC of synthesis defines the clocks only); a SmartTime script
+then checks `objects` (each collection has objects), `applied` (Libero
+stops the flow on an SDC error, so a run that reaches the script applied
+every command) and `constraints:listed` (the rows of `list_false_paths`,
+`list_max_delays`, `list_min_delays` and `list_multicycle_paths`). The SDC
+file names a pin `<cell>/<pin>`; the `<cell>:<pin>` form is an SDC error
+(SDC0021, SDC0023, case `neg_cdc_fixture_libero_pin_colon`), while the
+SmartTime Tcl API matches `<cell>:<pin>`, so the objects check rewrites the
+separator of its own queries.
+
+For Diamond the examples are preferences appended to the LPF of the case
+(after a `FREQUENCY` preference per case clock and the case `lpf_lines`):
+
+- `constraint:<source>:<n>:applied`: TRACE lists the preference;
+- `constraint:<source>:<n>:scored`: every occurrence of the preference
+  scores at least one item. Preferences that cover the same paths are
+  scored under the last one only, and the others show `0 items scored`
+  (case `neg_cdc_fixture_lpf_overlap`): this is why a design must contain
+  exactly one LogiMentor CDC constraint file per vendor;
+- `constraints:valid`: the map report shows no preference syntax or
+  semantic error.
+
+A Diamond case can also check single paths in the TRACE report:
+`timing_untimed` and `timing_timed` list `{ label, from, to }` patterns
+(shell wildcards on the source and destination names of the report); a
+path listed under a timing preference is timed, a path listed under a
+`BLOCK` preference is not. An absent path is not proof that it is
+untimed: each `timing_untimed` entry declares in `because` why TRACE
+leaves it untimed, and the complete report must state that reason:
+
+| `because` | Evidence in the TRACE report |
+|---|---|
+| `asyncpaths` | `BLOCK ASYNCPATHS` is among the global preferences in force (a path from a pad). |
+| `unrelated` | The clock-domain analysis reports the transfer between the two clock ports of `clocks = [source, destination]` as not reported because the domains are unrelated. |
+| `blocked` | A `BLOCK` preference lists the path as blocked. |
+
+`preference_checks` lists preferences of
+`lpf_lines` that TRACE must report, `{ label, preference, scored }` with
+`scored = "positive"` (every occurrence scores items: applied) or
+`"zero"` (present, but every occurrence scores 0 items: overridden), as
+check `preference:<label>`.
 
 Cases can also restrict themselves to some tools with `tools`, and an
 observation case can list checks that must pass in `expect_passed_checks`
 next to the ones that must fail.
 
-The regex fields (`expect_*_regex`) are hints on the vendor `.rpt`/`.srr`
+The regex fields (`expect_*_regex`) are hints on the vendor `.rpt`/`.srr`/`.mrp`
 reports only. They can turn a passing case into `review`, never into
 `passed`, and are not a substitute for the structural checks.
+
+## Information Reports
+
+Some reports are archived without a check, as information for a reviewer:
+the CDC report of Synplify Pro for Libero (`reports/info_synplify_cdc.csv`)
+and the SmartTime CDC report (`reports/info_smarttime_cdc.txt`). Their
+classification of the crossings is not compared with an expected table.
+`summary.md` lists them per case.
+
+## Diamond: Asynchronous Reset Assertion
+
+The cases `diamond_rst_*` (fixture `fixtures/lm_synth_diamond_rst.vhd`)
+record how TRACE treats the asynchronous assertion of a reset synchronizer
+whose stages carry the `_lmcdc_rst` token, cleared by a pad or by a
+register of another clock:
+
+| Case | Setting | Assertion paths into `_lmcdc_rst` | Paths between the stages, recovery from the last stage |
+| --- | --- | --- | --- |
+| `diamond_rst_default` | Diamond defaults: `BLOCK RESETPATHS; BLOCK ASYNCPATHS;` in the LPF, GSR inference | not timed | timed |
+| `diamond_rst_gsr_off` | defaults, GSR inference off | not timed | timed |
+| `diamond_rst_gsr_off_no_block` | no `BLOCK` preference, GSR inference off | LSE: the pad path is timed; Synplify: not timed | timed |
+| `diamond_rst_related` | defaults and `CLKSKEWDIFF` between the two clocks | the path from the other clock is timed | timed |
+| `diamond_rst_related_block_cell` | as above and `BLOCK PATH TO CELL "*_lmcdc_rst*"` (scores items) | not timed | recovery timed; the paths between the stages of both synchronizers are blocked too |
+| `diamond_rst_related_block_cell_retime` | as above and a `MAXDELAY` between the stages | not timed | the `MAXDELAY` is reported with 0 items scored: the `BLOCK` wins |
+
+The paths between the stages are checked for each synchronizer
+(`rst_stages`, `pad_rst_stages`), and the `BLOCK` and `MAXDELAY` of the
+last two cases are checked with `preference_checks`.
+
+Findings:
+
+- Between unrelated clocks TRACE does not time the assertion path from a
+  register of the other clock: no preference is needed for it.
+- A pad source is removed by `BLOCK ASYNCPATHS`, which Diamond writes in
+  the LPF of every new project and Synplify adds to the preferences it
+  generates. Without it, an LSE design times the pad path into the reset
+  stages.
+- Clocks that TRACE relates (a `CLKSKEWDIFF`, or clocks derived from one
+  source) make the assertion path from the other clock timed. The only
+  rename-robust preference found that removes it is
+  `BLOCK PATH TO CELL "*_lmcdc_rst*"`, which also removes the paths
+  between the stages; a `MAXDELAY` cannot time those again, and a
+  `BLOCK PATH FROM CLKNET ... TO CELL ...` is a syntax error. Diamond
+  accepts a pin only as a physical component pin (`BLOCK COMP ... PIN`),
+  which is not stable across designs.
+- `BLOCK RESETPATHS` does not remove any of these paths.
 
 ## Sensitive Cases
 
@@ -218,6 +536,22 @@ The initial campaign focuses on modules where vendor behavior matters:
   `lm_util_clock_mux`): structural chain checks, tag `cdc`.
 - `lm_util_lfsr` (8 and 64 bits): exactly `g_data_w` registers and no tool
   warning naming `src/lm_util_lfsr.vhd`, tag `lfsr`.
+- The four-vendor constraint fixture (`cdc_fixture_constraints`) and the
+  Diamond reset cases, tag `cdc`.
+
+The CDC units to be deprecated (`lm_util_ccd_*` except `lm_util_ccd_switch`,
+and `lm_util_async_reset`; issue "Deprecate lm_util_ccd_* clock-domain-crossing units and lm_util_async_reset") publish Vivado and Quartus
+constraint examples only;
+their cases check the constraints on those two tools
+(`constraint_tools`) and the structure on all four. Synplify Pro for
+Lattice packs a synchronizer stage driven by a top-level port into an
+input register (`IFS1P3DX`), and a stage that drives a top-level port into
+the output register of the I/O logic (`FD1P3DX` in `<port>_MGIOL`); its
+message FX164 suggests `syn_useioff`. `chain:<label>:cell_type` fails on
+`lm_util_ccd_resync`, `lm_util_ccd_sync_bus` and `lm_util_async_reset`
+with that tool, recorded as expected (with the I/O register as evidence)
+because these units are not changed. The constraint fixture carries
+`syn_useioff = false` on its synchronizer stages.
 - Negative cases for each kind of check, tag `negative`.
 
 Add new cases to `cases.toml` when a module gains a vendor-sensitive
