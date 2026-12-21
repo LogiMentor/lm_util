@@ -147,14 +147,18 @@ REAL = {
     "ccd_resync_4ff": "not_slice_ff=ccd_din_o_MGIOL/inst_dut_s_din_metaio[3](FD1P3DX,io_logic),"
     "ccd_din_i_MGIOL/inst_dut_s_din_metaio[0](IFS1P3DX,io_logic)",
 }
+REAL_IO = {
+    "ccd_resync_2ff": "registers=2 io=ccd_din_o_MGIOL/inst_dut_s_din_metaio[1](FD1P3DX),ccd_din_i_MGIOL/inst_dut_s_din_metaio[0](IFS1P3DX)",
+    "ccd_resync_4ff": "registers=4 io=ccd_din_o_MGIOL/inst_dut_s_din_metaio[3](FD1P3DX),ccd_din_i_MGIOL/inst_dut_s_din_metaio[0](IFS1P3DX)",
+}
 QUARTUS_CG_ROWS = " | ".join(
     f"Fully overridden: {command} [get_registers {{*_lmcdc_src*}}] -> [get_registers {{*_lmcdc_{to}*}}]"
     for to in ("s1", "dst")
     for command in ("set_max_delay", "set_min_delay")
 )
 REAL_OUTCOMES = [
-    ("ccd_resync_2ff", DIAMOND_SYNPLIFY, {"chain:din_meta:cell_type": REAL["ccd_resync_2ff"]}),
-    ("ccd_resync_4ff", DIAMOND_SYNPLIFY, {"chain:din_meta:cell_type": REAL["ccd_resync_4ff"]}),
+    ("ccd_resync_2ff", DIAMOND_SYNPLIFY, {"chain:din_meta:cell_type": REAL["ccd_resync_2ff"], rv.NO_IO_REGISTER: REAL_IO["ccd_resync_2ff"]}),
+    ("ccd_resync_4ff", DIAMOND_SYNPLIFY, {"chain:din_meta:cell_type": REAL["ccd_resync_4ff"], rv.NO_IO_REGISTER: REAL_IO["ccd_resync_4ff"]}),
     ("neg_cdc_fixture_clock_groups", QUARTUS, {
         "constraints:not_overridden": f"overridden=4 rows={QUARTUS_CG_ROWS}",
         "constraints:max_skew_reported": "report=empty rows=0",
@@ -165,6 +169,7 @@ REAL_OUTCOMES = [
     ("neg_chain_no_attr", DIAMOND_SYNPLIFY, {
         "chain:din_meta:count": "expected=8 found=7",
         "chain:din_meta:cell_type": "not_slice_ff=ccd_din_i_MGIOL/inst_dut_s_din_metaio[0](IFS1P3DX,io_logic)",
+        rv.NO_IO_REGISTER: "registers=7 io=ccd_din_i_MGIOL/inst_dut_s_din_metaio[0](IFS1P3DX)",
     }),
     ("neg_chain_renamed", QUARTUS, {
         "chain:din_meta:count": "expected=2 found=0",
@@ -231,7 +236,8 @@ class EvaluationTest(unittest.TestCase):
     def test_partial_evidence_rejected(self) -> None:
         """A detail that contains the evidence but more besides does not match (whole-detail match)."""
         extra = REAL["ccd_resync_4ff"] + ",ccd_din_o_MGIOL/inst_dut_s_din_metaio[2](FD1P3DX,io_logic)"
-        status, message = judge("ccd_resync_4ff", DIAMOND_SYNPLIFY, check_lines("ccd_resync_4ff", "diamond", {"chain:din_meta:cell_type": f"FAIL {extra}"}))
+        overrides = {"chain:din_meta:cell_type": f"FAIL {extra}", rv.NO_IO_REGISTER: f"FAIL {REAL_IO['ccd_resync_4ff']}"}
+        status, message = judge("ccd_resync_4ff", DIAMOND_SYNPLIFY, check_lines("ccd_resync_4ff", "diamond", overrides))
         self.assertEqual(status, "failed")
         self.assertIn("lack the evidence", message)
         partial = f"overridden=4 rows={QUARTUS_CG_ROWS}".replace("Fully overridden: set_min_delay", "Partially overridden: set_min_delay", 1)
@@ -1491,3 +1497,90 @@ class ConstraintFileTest(unittest.TestCase):
             sta = (Path(tmp) / "run_quartus_sta.tcl").read_text(encoding="utf-8")
             self.assertIn("::lm_synth::check_file {lm_util_cdc:file} {read_sdc ", sta)
             self.assertIn("report_max_skew", sta)
+
+
+def quartus_panel(title: str, header: list[str], rows: list[list[str]]) -> str:
+    """A Quartus report table panel with aligned columns."""
+    widths = [max(len(cell) for cell in column) for column in zip(header, *rows)]
+    border = "+" + "+".join("-" * (width + 2) for width in widths) + "+"
+
+    def row(cells: list[str]) -> str:
+        return ";" + ";".join(f" {cell.ljust(width)} " for cell, width in zip(cells, widths)) + ";"
+
+    title_line = "; " + title.ljust(len(border) - 4) + " ;"
+    return "\n".join(["+" + "-" * (len(border) - 2) + "+", title_line, border, row(header), border, *map(row, rows), border, "", ""])
+
+
+def quartus_fit(input_register: str = "no", output_register: str = "no") -> str:
+    inputs = quartus_panel(
+        "Input Pins",
+        ["Name", "Pin #", "Input Register", "I/O Standard"],
+        [["bit_i", "AB30", input_register, "2.5 V"], ["clk_a_i", "AA26", "no", "2.5 V"]],
+    )
+    outputs = quartus_panel(
+        "Output Pins",
+        ["Name", "Pin #", "Output Register", "Output Enable Register", "Slew Rate"],
+        [["bit_b_o", "AA28", output_register, "no", "1"]],
+    )
+    return "Fitter report\n\n" + inputs + outputs
+
+
+class IoRegisterTest(unittest.TestCase):
+    """No synchronizer stage may sit in an I/O register."""
+
+    def test_check_name_for_every_chain_case(self) -> None:
+        for tool in ("vivado", "quartus", "diamond", "libero"):
+            self.assertIn(rv.NO_IO_REGISTER, rv.expected_check_names(CASES["ccd_resync_2ff"], tool))
+            self.assertNotIn(rv.NO_IO_REGISTER, rv.expected_check_names(CASES["lfsr_8"], tool))
+        vivado = "\n".join(rv.vivado_checks(CASES["ccd_resync_2ff"]))
+        self.assertIn("place_design", vivado)
+        self.assertIn(rv.NO_IO_REGISTER, vivado)
+
+    def test_lse_names_of_arrays_of_vectors(self) -> None:
+        signals = ["s_data_lmcdc_s1", "s_data_lmcdc_sn"]
+        for name in (
+            "inst_dut/inst_bus/SLICE_1/inst_dut/inst_bus/s_data_lmcdc_sn_0__i2",
+            "inst_dut/inst_pad/SLICE_6/inst_dut/inst_pad/s_data_lmcdc_sn_1[[0__12",
+            "inst_dut/inst_pad/SLICE_5/inst_dut/inst_pad/s_data_lmcdc_s1_0__10",
+            "inst_dut/inst_bus/s_data_lmcdc_s1_i3",
+        ):
+            self.assertTrue(rv.netlist_name_matches(name, signals), name)
+        for name in ("inst_dut/s_data_lmcdc_src_i1", "inst_dut/s_other_lmcdc_sn_0__i2", "inst_dut/s_data_lmcdc_snx_0"):
+            self.assertFalse(rv.netlist_name_matches(name, signals), name)
+
+    def test_quartus_io_registers(self) -> None:
+        self.assertEqual(rv.quartus_io_registers(quartus_fit()), ([], ""))
+        self.assertEqual(
+            rv.quartus_io_registers(quartus_fit(input_register="yes", output_register="yes")),
+            (["bit_i(Input Register)", "bit_b_o(Output Register)"], ""),
+        )
+        _, error = rv.quartus_io_registers(quartus_fit(input_register="maybe"))
+        self.assertIn("'maybe' in column Input Register", error)
+        _, error = rv.quartus_io_registers(quartus_fit().replace("Output Pins", "Other Pins"))
+        self.assertEqual(error, "LM_ERROR: Fitter report has no 'Output Pins' panel")
+        text = quartus_fit()
+        _, error = rv.quartus_io_registers(text[: text.index("bit_b_o") + 20])
+        self.assertTrue(error.startswith("LM_ERROR"), error)
+
+    def test_libero_io_registers(self) -> None:
+        rows = textwrap.dedent(
+            """\
+            | I/O Register Flip-Flops     | {used}    | 732    | 0.00       |
+            | -- Input  I/O Flip-Flops    | 0    | 244    | 0.00       |
+            | -- Output I/O Flip-Flops    | 0    | 244    | 0.00       |
+            | -- Enable I/O Flip-Flops    | 0    | 244    | 0.00       |
+            """
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            case_dir = Path(tmp)
+            path = case_dir / "project" / "designer" / "top" / "top_compile_netlist_resources.rpt"
+            path.parent.mkdir(parents=True)
+            self.assertTrue(rv.libero_io_registers(case_dir, "top")[1].startswith("LM_ERROR"))
+            path.write_text(rows.format(used=0), encoding="utf-8")
+            self.assertEqual(rv.libero_io_registers(case_dir, "top"), (0, ""))
+            path.write_text(rows.format(used=2), encoding="utf-8")
+            self.assertEqual(rv.libero_io_registers(case_dir, "top"), (2, ""))
+            # a duplicated row or a report cut before the last I/O row is rejected
+            for text in (rows.format(used=0) * 2, rows.format(used=0).rsplit("| -- Enable", 1)[0]):
+                path.write_text(text, encoding="utf-8")
+                self.assertTrue(rv.libero_io_registers(case_dir, "top")[1].startswith("LM_ERROR"))

@@ -198,7 +198,7 @@ no_warnings = ["src/lm_util_lfsr.vhd"]
 name = "ccd_resync_2ff"
 entity = "lm_util_ccd_resync"
 category = "cdc"
-description = "Two-stage single-bit synchronizer. On Diamond with Synplify Pro the deprecated unit, which has no syn_useioff attribute, has its stages next to the ports packed into I/O registers: the first stage into the input register, the last stage into the output register."
+description = "Two-stage single-bit synchronizer. On Diamond with Synplify Pro the deprecated unit, which has no syn_useioff attribute, has its stages next to the ports packed into I/O registers: the first stage into the input register, the last stage into the output register. The chain cell-type check and the I/O register check both report these stages."
 tags = ["cdc", "ff-chain", "no-srl"]
 generics = { g_meta_levels = 2 }
 ports = [
@@ -219,12 +219,13 @@ constraint_tools = ["vivado", "quartus"]
 
 [cases.expect_failed_checks.diamond_synplify]
 "chain:din_meta:cell_type" = 'not_slice_ff=ccd_din_o_MGIOL/inst_dut_s_din_metaio\[1\]\(FD1P3DX,io_logic\),ccd_din_i_MGIOL/inst_dut_s_din_metaio\[0\]\(IFS1P3DX,io_logic\)'
+"chains:no_io_register" = 'registers=2 io=ccd_din_o_MGIOL/inst_dut_s_din_metaio\[1\]\(FD1P3DX\),ccd_din_i_MGIOL/inst_dut_s_din_metaio\[0\]\(IFS1P3DX\)'
 
 [[cases]]
 name = "ccd_resync_4ff"
 entity = "lm_util_ccd_resync"
 category = "cdc"
-description = "Four-stage synchronizer, long enough for shift-register packing without the attributes. On Diamond with Synplify Pro the deprecated unit, which has no syn_useioff attribute, has its stages next to the ports packed into I/O registers: the first stage into the input register, the last stage into the output register."
+description = "Four-stage synchronizer, long enough for shift-register packing without the attributes. On Diamond with Synplify Pro the deprecated unit, which has no syn_useioff attribute, has its stages next to the ports packed into I/O registers: the first stage into the input register, the last stage into the output register. The chain cell-type check and the I/O register check both report these stages."
 tags = ["cdc", "ff-chain", "no-srl"]
 generics = { g_meta_levels = 4 }
 ports = [
@@ -245,12 +246,13 @@ constraint_tools = ["vivado", "quartus"]
 
 [cases.expect_failed_checks.diamond_synplify]
 "chain:din_meta:cell_type" = 'not_slice_ff=ccd_din_o_MGIOL/inst_dut_s_din_metaio\[3\]\(FD1P3DX,io_logic\),ccd_din_i_MGIOL/inst_dut_s_din_metaio\[0\]\(IFS1P3DX,io_logic\)'
+"chains:no_io_register" = 'registers=4 io=ccd_din_o_MGIOL/inst_dut_s_din_metaio\[3\]\(FD1P3DX\),ccd_din_i_MGIOL/inst_dut_s_din_metaio\[0\]\(IFS1P3DX\)'
 
 [[cases]]
 name = "ccd_sync_bus_8"
 entity = "lm_util_ccd_sync_bus"
 category = "cdc"
-description = "Request/ready bus transfer: two lm_util_ccd_resync instances. On Diamond with Synplify Pro the deprecated unit, which has no syn_useioff attribute, has its stages next to the ports packed into I/O registers: the first stage of the request synchronizer into the input register of out_req_i."
+description = "Request/ready bus transfer: two lm_util_ccd_resync instances. On Diamond with Synplify Pro the deprecated unit, which has no syn_useioff attribute, has its stages next to the ports packed into I/O registers: the first stage of the request synchronizer into the input register of out_req_i. The chain cell-type check and the I/O register check both report these stages."
 tags = ["cdc", "ff-chain", "no-srl"]
 generics = { g_bus_width = 8, g_meta_levels = 2 }
 ports = [
@@ -275,6 +277,7 @@ constraint_tools = ["vivado", "quartus"]
 
 [cases.expect_failed_checks.diamond_synplify]
 "chain:din_meta:cell_type" = 'not_slice_ff=out_req_i_MGIOL/inst_dut_inst_resync_req_s_din_metaio\[0\]\(IFS1P3DX,io_logic\)'
+"chains:no_io_register" = 'registers=4 io=out_req_i_MGIOL/inst_dut_inst_resync_req_s_din_metaio\[0\]\(IFS1P3DX\)'
 
 [[cases]]
 name = "ccd_sync_pulse_3"
@@ -307,7 +310,7 @@ constraint_tools = ["vivado", "quartus"]
 name = "async_reset_2ff"
 entity = "lm_util_async_reset"
 category = "reset"
-description = "Asynchronous assertion and synchronous release reset synchronizer. On Diamond with Synplify Pro the deprecated unit, which has no syn_useioff attribute, has its stages next to the ports packed into I/O registers: the last stage into the output register of rst_n_o."
+description = "Asynchronous assertion and synchronous release reset synchronizer. On Diamond with Synplify Pro the deprecated unit, which has no syn_useioff attribute, has its stages next to the ports packed into I/O registers: the last stage into the output register of rst_n_o. The chain cell-type check and the I/O register check both report these stages."
 tags = ["cdc", "reset", "ff-chain", "no-srl"]
 generics = { g_delay_len = 2, g_rst_lvl = "'0'" }
 ports = [
@@ -327,12 +330,13 @@ constraint_tools = ["vivado", "quartus"]
 
 [cases.expect_failed_checks.diamond_synplify]
 "chain:resync:cell_type" = 'not_slice_ff=rst_n_o_MGIOL/inst_dut_s_resync_regio\[1\]\(FD1P3DX,io_logic\)'
+"chains:no_io_register" = 'registers=2 io=rst_n_o_MGIOL/inst_dut_s_resync_regio\[1\]\(FD1P3DX\)'
 
 [[cases]]
 name = "async_reset_4ff"
 entity = "lm_util_async_reset"
 category = "reset"
-description = "Four-stage reset synchronizer, long enough for shift-register packing without the attributes. On Diamond with Synplify Pro the deprecated unit, which has no syn_useioff attribute, has its stages next to the ports packed into I/O registers: the last stage into the output register of rst_n_o."
+description = "Four-stage reset synchronizer, long enough for shift-register packing without the attributes. On Diamond with Synplify Pro the deprecated unit, which has no syn_useioff attribute, has its stages next to the ports packed into I/O registers: the last stage into the output register of rst_n_o. The chain cell-type check and the I/O register check both report these stages."
 tags = ["cdc", "reset", "ff-chain", "no-srl"]
 generics = { g_delay_len = 4, g_rst_lvl = "'0'" }
 ports = [
@@ -352,6 +356,7 @@ constraint_tools = ["vivado", "quartus"]
 
 [cases.expect_failed_checks.diamond_synplify]
 "chain:resync:cell_type" = 'not_slice_ff=rst_n_o_MGIOL/inst_dut_s_resync_regio\[3\]\(FD1P3DX,io_logic\)'
+"chains:no_io_register" = 'registers=4 io=rst_n_o_MGIOL/inst_dut_s_resync_regio\[3\]\(FD1P3DX\)'
 
 [[cases]]
 name = "clock_measure_16"
@@ -712,7 +717,7 @@ constraints = ["tools/synth/fixtures/lm_synth_cdc_fixture.vhd"]
 name = "neg_chain_no_attr"
 entity = "lm_synth_neg_chain"
 category = "negative"
-description = "Eight-register chain without synchronizer attributes. Vivado packs stages 1 to 6 into one SRL16E (three registers keep the chain name, none has ASYNC_REG); Quartus identifies all eight registers as a synchronizer, but not as user specified; Synplify for Lattice packs the first stage into the input register of ccd_din_i, which leaves seven slice registers."
+description = "Eight-register chain without synchronizer attributes. Vivado packs stages 1 to 6 into one SRL16E (three registers keep the chain name, none has ASYNC_REG); Quartus identifies all eight registers as a synchronizer, but not as user specified; Synplify for Lattice packs the first stage into the input register of ccd_din_i, which leaves seven slice registers and fails the I/O register check."
 tags = ["negative"]
 extra_files = ["tools/synth/negative/lm_synth_neg_chain.vhd"]
 generics = { g_meta_levels = 8 }
@@ -741,12 +746,13 @@ tools = ["vivado", "quartus", "diamond_synplify"]
 [cases.expect_failed_checks.diamond_synplify]
 "chain:din_meta:count" = 'expected=8 found=7'
 "chain:din_meta:cell_type" = 'not_slice_ff=ccd_din_i_MGIOL/inst_dut_s_din_metaio\[0\]\(IFS1P3DX,io_logic\)'
+"chains:no_io_register" = 'registers=7 io=ccd_din_i_MGIOL/inst_dut_s_din_metaio\[0\]\(IFS1P3DX\)'
 
 [[cases]]
 name = "neg_chain_renamed"
 entity = "lm_synth_neg_renamed"
 category = "negative"
-description = "Attributed chain whose signal name differs from the checked one. No register matches the checked name, so every chain check finds nothing; the constraint example of lm_util_ccd_resync matches no register: Vivado rejects set_false_path for an empty -to and lists no exception, Quartus ignores it and lists no exception."
+description = "Attributed chain whose signal name differs from the checked one. No register matches the checked name, so every chain check finds nothing; the constraint example of lm_util_ccd_resync matches no register: Vivado rejects set_false_path for an empty -to and lists no exception, Quartus ignores it and lists no exception. The Vivado and Diamond I/O register checks fail because they find no chain register to check."
 tags = ["negative"]
 extra_files = ["tools/synth/negative/lm_synth_neg_renamed.vhd"]
 generics = { g_meta_levels = 2 }
@@ -767,6 +773,7 @@ constraint_tools = ["vivado", "quartus"]
 "constraint:lm_util_ccd_resync:1:objects" = 'empty=get_cells -hier -filter \{NAME =~ \*/s_din_meta_reg\[0\]\}'
 "constraint:lm_util_ccd_resync:1:applied" = '''ERROR: \[Vivado 12-4739\] set_false_path:No valid object\(s\) found for '-to \[get_cells -hier -filter \{NAME =~ \*/s_din_meta_reg\[0\]\}\]'\.'''
 "constraints:listed" = 'expected=1 listed=0 rows='
+"chains:no_io_register" = 'placed=0 io='
 
 [cases.expect_failed_checks.quartus]
 "chain:din_meta:count" = 'expected=2 found=0'
@@ -780,10 +787,12 @@ constraint_tools = ["vivado", "quartus"]
 [cases.expect_failed_checks.diamond_synplify]
 "chain:din_meta:count" = 'expected=2 found=0'
 "chain:din_meta:cell_type" = 'not_slice_ff='
+"chains:no_io_register" = 'registers=0 io='
 
 [cases.expect_failed_checks.diamond_lse]
 "chain:din_meta:count" = 'expected=2 found=0'
 "chain:din_meta:cell_type" = 'not_slice_ff='
+"chains:no_io_register" = 'registers=0 io='
 
 [cases.expect_failed_checks.libero]
 "chain:din_meta:count" = 'expected=2 found=0'
@@ -879,7 +888,7 @@ chains = [{ label = "din_meta", signals = ["s_din_meta"], registers = 2 }]
 constraints = ["src/lm_util_ccd_resync.vhd"]
 # unit to be deprecated: Vivado and Quartus examples only
 constraint_tools = ["vivado", "quartus"]
-test_corrupt = { report = "netlist", invalidates = ["chain:din_meta:count", "chain:din_meta:cell_type", "chain:din_meta:async_reg", "no_shift_register", "constraint:lm_util_ccd_resync:1:objects", "constraint:lm_util_ccd_resync:1:applied", "constraints:listed", "constraints:not_ignored", "constraints:not_overridden"] }
+test_corrupt = { report = "netlist", invalidates = ["chain:din_meta:count", "chain:din_meta:cell_type", "chain:din_meta:async_reg", "no_shift_register", "chains:no_io_register", "constraint:lm_util_ccd_resync:1:objects", "constraint:lm_util_ccd_resync:1:applied", "constraints:listed", "constraints:not_ignored", "constraints:not_overridden"] }
 expect_error = "LM_ERROR: no synthesized design is open"
 
 [[cases]]
@@ -1268,7 +1277,7 @@ ports = [
 clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
 chains = [{ label = "bit", signals = ["s_bit_lmcdc_s1", "s_bit_lmcdc_sn"], registers = 2 }]
 constraints = ["tools/synth/fixtures/lm_synth_cdc_fixture.vhd"]
-test_corrupt = { report = "reports/netlist_map.vo", mode = "empty", invalidates = ["chain:bit:count", "chain:bit:cell_type"] }
+test_corrupt = { report = "reports/netlist_map.vo", mode = "empty", invalidates = ["chain:bit:count", "chain:bit:cell_type", "chains:no_io_register"] }
 expect_error = "LM_ERROR: ldbanno netlist is empty"
 
 [[cases]]

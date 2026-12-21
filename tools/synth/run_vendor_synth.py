@@ -836,7 +836,7 @@ proc lm_chain_cells {signals} {
   set found {}
   foreach c [get_cells -hier -quiet -filter {IS_PRIMITIVE}] {
     set leaf [lindex [split [get_property NAME $c] /] end]
-    if {[regexp {^(?:.*\.)?([^.]*)_reg(\[[0-9]+\])?(_srl[0-9]+)?$} $leaf -> base] && [lsearch -exact $signals $base] >= 0} {
+    if {[regexp {^(?:.*\.)?([^.]*)_reg(?:\[[0-9]+\])*(_srl[0-9]+)?$} $leaf -> base] && [lsearch -exact $signals $base] >= 0} {
       lappend found $c
     }
   }
@@ -919,6 +919,12 @@ CHAIN_ITEMS = {
 }
 
 
+# No synchronizer stage may sit in an I/O register: Vivado ILOGIC/OLOGIC
+# sites after placement, Quartus fast input/output registers, Diamond I/O
+# logic blocks (Synplify Pro and LSE), Libero I/O register combining.
+NO_IO_REGISTER = "chains:no_io_register"
+
+
 # corruptions done inside the Vivado script, on the open design
 VIVADO_TCL_CORRUPTIONS = {"netlist", "exceptions_ignored"}
 
@@ -926,6 +932,8 @@ VIVADO_TCL_CORRUPTIONS = {"netlist", "exceptions_ignored"}
 def expected_check_names(case: SynthCase, tool: str) -> list[str]:
     """Every check the generated scripts and the report parser must report."""
     names = [f"chain:{chain['label']}:{item}" for chain in case.chains for item in CHAIN_ITEMS[tool]]
+    if case.chains:
+        names.append(NO_IO_REGISTER)
     if case.no_shift_register:
         names.append("no_shift_register")
     if case.registers is not None:
@@ -1052,6 +1060,34 @@ def vivado_checks(case: SynthCase) -> list[str]:
         lines.append("} else {")
         lines.extend("  " + line for line in failed)
         lines.append("}")
+    if case.chains:
+        # last, because it changes the design: I/O registers are chosen by
+        # the placer, so the chain cells are checked on their placed sites
+        signals = sorted({signal for chain in case.chains for signal in chain["signals"]})
+        lines.extend(
+            [
+                "if {$lm_netlist_err ne \"\"} {",
+                f"  lm_check {NO_IO_REGISTER} 0 $lm_netlist_err",
+                "} elseif {[catch {opt_design -quiet; place_design -quiet} lm_err]} {",
+                f'  lm_check {NO_IO_REGISTER} 0 "LM_ERROR: placement failed: [string map {{\\n {{ }}}} $lm_err]"',
+                "} else {",
+                f"  set lm_cells [lm_chain_cells {tcl_list(signals)}]",
+                "  set lm_io {}",
+                "  set lm_unplaced {}",
+                "  foreach c $lm_cells {",
+                "    set lm_loc [get_property LOC $c]",
+                "    if {$lm_loc eq {}} { lappend lm_unplaced [get_property NAME $c] }",
+                "    if {[regexp {^[IO]LOGIC} $lm_loc]} { lappend lm_io \"[get_property NAME $c]($lm_loc)\" }",
+                "  }",
+                "  if {[llength $lm_unplaced] > 0} {",
+                f'    lm_check {NO_IO_REGISTER} 0 "LM_ERROR: chain cells not placed: found=[llength $lm_cells] unplaced=[join $lm_unplaced ,]"',
+                "  } else {",
+                "    # no chain cell found is a failure, not a pass: there is nothing to check",
+                f'    lm_check {NO_IO_REGISTER} [expr {{[llength $lm_cells] > 0 && [llength $lm_io] == 0}}] "placed=[llength $lm_cells] io=[join $lm_io ,]"',
+                "  }",
+                "}",
+            ]
+        )
     lines.append("close $lm_fh")
     return lines
 
@@ -1574,13 +1610,14 @@ def netlist_name_matches(name: str, signals: list[str]) -> bool:
     The leaf follows the last '/'; a '.'-separated prefix (instance or
     generate label, as Synplify writes them) is skipped. It may carry
     indexes ([n]) or a suffix that synthesis adds to a bit or a replica
-    (_n, _in, __n; LSE writes for example s_x_i0, s_x_78 or s_x_0__70).
-    Synplify for Lattice appends "io" to a register it packs into an I/O
-    cell (inst_dut_s_x_metaio[0]): matching it lets cell_type report it.
+    (_n, _in, __n, __in; LSE writes for example s_x_i0, s_x_78, s_x_0__70
+    and, for an array of vectors, s_x_0__i2 or s_x_1[[0__12). Synplify for
+    Lattice appends "io" to a register it packs into an I/O cell
+    (inst_dut_s_x_metaio[0]): matching it lets cell_type report it.
     """
     leaf = name.split("/")[-1]
     return any(
-        re.fullmatch(rf"(?:.*[._])?{re.escape(signal)}(?:io)?(?:\[\d+\]|_i?\d+|__\d+)*", leaf) for signal in signals
+        re.fullmatch(rf"(?:.*[._])?{re.escape(signal)}(?:io)?(?:\[+\d+\]*|_i?\d+|__i?\d+)*", leaf) for signal in signals
     )
 
 
@@ -1896,6 +1933,17 @@ def diamond_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]
                 if not reg.primitive.startswith(("FD1", "FL1")) or reg.in_io_logic
             ]
             check(f"chain:{label}:cell_type", bool(found) and not bad, f"not_slice_ff={','.join(bad)}")
+        if net_error:
+            check(NO_IO_REGISTER, False, net_error)
+        else:
+            signals = [signal for chain in case.chains for signal in chain["signals"]]
+            found = [reg for reg in registers if netlist_name_matches(reg.name, signals)]
+            io = [
+                f"{reg.name}({reg.primitive})"
+                for reg in found
+                if reg.in_io_logic or reg.primitive.startswith(("IFS1", "OFS1", "IFD1", "OFD1"))
+            ]
+            check(NO_IO_REGISTER, bool(found) and not io, f"registers={len(found)} io={','.join(io)}")
 
     if case.registers is not None:
         total = None if map_error else map_summary_value(map_text, "Number of registers")
@@ -2351,6 +2399,9 @@ def write_libero_script(path: Path, target: Target, case: SynthCase, top: str, s
                 f"  run_tool -name {{VERIFYTIMING}} -script {tcl(st.as_posix())}",
             ]
         )
+    elif case.chains:
+        # compile (I/O register combining) runs with place and route
+        lines.append("  run_tool -name {PLACEROUTE}")
     lines.extend(
         [
             "  save_project",
@@ -2426,6 +2477,23 @@ def libero_netlist(case_dir: Path, top: str) -> Path:
 
 
 LIBERO_REGISTER = "SLE"
+LIBERO_IO_REGISTERS = re.compile(r"^\| I/O Register Flip-Flops\s*\| (\d+)\s*\| (\d+)\s*\| [\d.]+\s*\|$", flags=re.MULTILINE)
+
+
+def libero_io_registers(case_dir: Path, top: str) -> tuple[int, str]:
+    """(I/O register flip-flops used, error) from the compile resource report.
+
+    The report gives a count, not names: a case with synchronizer chains
+    passes only when the design uses no I/O register flip-flop at all.
+    """
+    path = case_dir / "project" / "designer" / top / f"{top}_compile_netlist_resources.rpt"
+    text, error = read_report(path, "Libero compile resource report")
+    if error:
+        return 0, error
+    rows = LIBERO_IO_REGISTERS.findall(text)
+    if len(rows) != 1 or "| -- Enable I/O Flip-Flops" not in text:
+        return 0, f"LM_ERROR: Libero compile resource report has no single complete 'I/O Register Flip-Flops' row: {path.name}"
+    return int(rows[0][0]), ""
 
 
 def libero_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]:
@@ -2457,6 +2525,10 @@ def libero_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]:
             check(f"chain:{label}:count", len(found) == expected, f"expected={expected} found={len(found)}")
             bad = [f"{name}({cell})" for cell, name in found if cell != LIBERO_REGISTER]
             check(f"chain:{label}:cell_type", bool(found) and not bad, f"not_sle={','.join(bad)}")
+        if case.chains:
+            # I/O register combining happens at compile, before place and route
+            io_count, io_error = libero_io_registers(case_dir, top)
+            check(NO_IO_REGISTER, not io_error and io_count == 0, io_error or f"io_registers={io_count}")
         if case.registers is not None:
             check("registers", not net_error and len(registers) == case.registers, net_error or f"expected={case.registers} found={len(registers)}")
         if case.no_shift_register:
@@ -2921,7 +2993,7 @@ def vivado_log_checks(target: Target, case: SynthCase, case_dir: Path) -> list[s
 
 def leaf_matches(register: str, signals: list[str]) -> bool:
     leaf = register.split("|")[-1].strip()
-    base = re.sub(r"\[\d+\]$", "", leaf)
+    base = re.sub(r"(?:\[\d+\])+$", "", leaf)
     return base in signals
 
 
@@ -2955,6 +3027,39 @@ def parse_metastability(text: str) -> list[dict[str, Any]]:
     return chains
 
 
+QUARTUS_IO_REGISTER_COLUMNS = (("Input Pins", ("Input Register",)), ("Output Pins", ("Output Register", "Output Enable Register")))
+
+
+def quartus_io_registers(text: str) -> tuple[list[str], str]:
+    """(pins whose fast input, output or output-enable register is used, error) of a Fitter report.
+
+    The Input Pins and Output Pins panels must be complete and have a yes or
+    no in every register column. The panels name pins, not registers: a
+    case with synchronizer chains passes only when no pin uses an I/O
+    register.
+    """
+    used: list[str] = []
+    for title, columns in QUARTUS_IO_REGISTER_COLUMNS:
+        body = rpt_panel_lines(text, title)
+        if body is None:
+            return [], f"LM_ERROR: Fitter report has no '{title}' panel"
+        header = rpt_rows(body[1:2])
+        names = [cell.strip() for cell in header[0]] if header else []
+        if "Name" not in names or any(column not in names for column in columns):
+            return [], f"LM_ERROR: Fitter report panel '{title}' has no Name and {', '.join(columns)} columns"
+        rows, error = rpt_table(text, title, names, "Fitter report")
+        if error or rows is None:
+            return [], error or f"LM_ERROR: Fitter report panel '{title}' is not complete"
+        for row in rows:
+            for column in columns:
+                value = row[names.index(column)].strip()
+                if value not in ("yes", "no"):
+                    return [], f"LM_ERROR: Fitter report panel '{title}' has '{value}' in column {column}"
+                if value == "yes":
+                    used.append(f"{row[names.index('Name')].strip()}({column})")
+    return used, ""
+
+
 def quartus_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]:
     lines: list[str] = []
 
@@ -2979,6 +3084,9 @@ def quartus_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]
                 bool(found) and not not_user,
                 f"identified={len(found)} not_user_specified={','.join(not_user)}",
             )
+        fit_text, fit_error = read_report(case_dir / f"{QUARTUS_PROJECT}.fit.rpt", "Fitter report")
+        used, io_error = ([], fit_error) if fit_error else quartus_io_registers(fit_text)
+        check(NO_IO_REGISTER, not io_error and not used, io_error or f"io_registers={len(used)} pins={','.join(used)}")
 
     constraints = case_constraints(case, "quartus")
     if constraints:
