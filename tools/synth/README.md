@@ -126,13 +126,25 @@ no-port design.
 
 ## Verified On
 
-Only the five reference targets below have been run. Last full campaign
-(every case of `cases.toml` on each of them, all passed), 2026-12-20, on
-the LogiMentor reference workstation (Linux 6.8), with no rerun and no
-retry. Earlier campaigns of the same day had two `diamondc` crashes
-(signal 11) after Map, in `ncd2vdb`, on different cases; the runner
-fails every case whose tool is terminated by a signal, and both cases
-passed when run again:
+Only the five reference targets below have been run, on the LogiMentor
+reference workstation (Linux 6.8). Every case of `cases.toml` passed on
+each of them, on the first run, with no rerun and no retry:
+
+- `quartus-cyclonev`, `diamond-ecp5-synplify` and `diamond-ecp5-lse`:
+  rerun on 2026-12-20 with the current runner, which checks complete
+  TRACE reports and positive evidence for untimed Diamond paths, and
+  gives the Quartus project SDC the clocks and constraints of the
+  constraint check.
+- `vivado-artix7` and `libero-polarfire`: from the previous full
+  campaign of 2026-12-20. The changes made after it (TRACE and untimed
+  path checks for Diamond, the Quartus project SDC, the absolute
+  `[run] lock_dir`, letter case of the protected simulator environment
+  names) do not touch how Vivado and Libero cases are run or judged.
+
+Earlier campaigns of the same day had two `diamondc` crashes (signal 11)
+after Map, in `ncd2vdb`, on different cases; the runner fails every case
+whose tool is terminated by a signal, and both cases passed when run
+again.
 
 | Target | Tool versions (from the logs) | Device | Cases |
 | --- | --- | --- | ---: |
