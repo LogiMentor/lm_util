@@ -36,6 +36,9 @@ jobs:
       - name: Check LFSR tap polynomials
         run: python tools/check_lfsr_taps.py
 
+      - name: Check the CDC attributes of the lm_util_cdc units
+        run: python tools/check_cdc_attrs.py
+
       - name: Test the runner logic (simulator selection, synthesis evaluation)
         run: python -m unittest discover -s tools/tests -v
 
