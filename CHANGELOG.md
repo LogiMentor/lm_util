@@ -52,11 +52,16 @@
     the ordinary failure status (`expect_tool_status`); a tool terminated
     by a signal fails every case, also when a shell launcher reports it
     as 128 + N, and is never retried;
-    a TRACE report must be complete (both analyses, every preference
-    section with its items scored, the final setup-and-hold summary), and
-    an untimed Diamond path needs positive evidence of its declared reason
+    a TRACE report must be complete and consistent: the setup and the hold
+    analysis are validated on their own (summaries, timing score and
+    cumulative slack, every preference with as many listed paths as it
+    scores) and against each other and the final setup-and-hold summary,
+    so a cut, spliced or edited report is rejected; constraints and
+    positive preference checks must score in both analyses; an untimed
+    Diamond path needs positive evidence of its declared reason
     (`because`: `BLOCK ASYNCPATHS`, unrelated clocks or a `BLOCK`
-    preference); the Quartus project SDC holds the same clocks, groups and
+    preference) in both analyses, and a path timed in either analysis is
+    never untimed; the Quartus project SDC holds the same clocks, groups and
     constraint commands as the constraint check; `[run] lock_dir` must be
     absolute; protected simulator environment names are compared without
     regard to letter case;

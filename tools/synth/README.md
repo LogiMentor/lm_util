@@ -282,7 +282,7 @@ netlist or the report is complete; otherwise the check fails with an
 | Diamond `chain:*` | The `ldbanno` netlist exists, is not empty, has the top module and at least one register below it (traversed from the top), and is closed (`endmodule`). Registers inside an I/O logic block (`<port>_MGIOL`), in a wrapper or directly, count as I/O registers. |
 | Diamond `registers`, `no_shift_register`, `constraints:valid` | The map report starts with its title, has the Design Summary with every resource line read, reports 0 errors and ends with the run time summary. |
 | Diamond `no_warnings` | Synplify: the log has the `#Build: Synplify` line, no `@E:` line and ends with the closing banner. LSE: the log has the version line, no `ERROR -` line and the LSE elapsed time. |
-| Diamond constraint and `timing:*` checks | The TRACE report has its setup and hold parts, each with its report summary, clock-domain analysis and complete timing summary; every preference section states its items scored and both parts list the same preferences; the report ends with the complete setup-and-hold summary. Each timing preference lists as many paths as it scores (up to the `-v` limit), so a path that is not listed is not timed. An untimed path also needs positive evidence of the reason (below). |
+| Diamond constraint and `timing:*` checks | The setup and the hold analysis of the TRACE report are validated on their own: run header, report summary, clock-domain analysis, timing summary with timing errors, score, cumulative slack and coverage, every preference section with its items-scored line, as many listed paths as it scores (up to the item limit) and timing errors that add up to the summary. Both analyses must then agree (run header apart from the speed grade, global preferences, preferences and scores, listed paths within the item limit, clock domains, coverage) and match the final setup-and-hold summary, which must end the report with two complete rules. A cut, spliced or edited report fails every Diamond constraint and timing check. |
 | Libero `chain:*`, `registers`, `no_shift_register` | The Synplify netlist exists, is not empty and has the top module with at least one cell, and the Synplify log is complete (as for Diamond). |
 | Libero constraint checks | The SmartTime script wrote its check file with every expected check (objects and application of each constraint, and the listing); each missing check fails with an `LM_ERROR`. |
 | Every case | `reports/lm_checks.txt` reports every check the case defines; a missing check is an `LM_ERROR`. |
@@ -464,6 +464,13 @@ leaves it untimed, and the complete report must state that reason:
 | `asyncpaths` | `BLOCK ASYNCPATHS` is among the global preferences in force (a path from a pad). |
 | `unrelated` | The clock-domain analysis reports the transfer between the two clock ports of `clocks = [source, destination]` as not reported because the domains are unrelated. |
 | `blocked` | A `BLOCK` preference lists the path as blocked. |
+
+Both analyses must agree: a path listed under a timing preference in one
+analysis only, or evidence stated in one analysis only, fails the check
+with an `LM_ERROR`. A constraint or a positive `preference_checks` entry
+must score items in the setup and in the hold analysis (detail
+`items_scored=setup:<n> hold:<n>`); a `MAXDELAY ... MIN` preference is
+therefore checked for both its maximum and its minimum delay.
 
 `preference_checks` lists preferences of
 `lpf_lines` that TRACE must report, `{ label, preference, scored }` with

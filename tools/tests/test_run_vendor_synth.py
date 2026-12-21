@@ -9,6 +9,8 @@ python -m unittest discover -s tools/tests
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import os
 import shlex
 import signal
@@ -157,7 +159,7 @@ REAL_OUTCOMES = [
         "constraints:not_overridden": f"overridden=4 rows={QUARTUS_CG_ROWS}",
         "constraints:max_skew_reported": "report=empty rows=0",
     }),
-    ("neg_cdc_fixture_lpf_overlap", DIAMOND_LSE, {"constraint:lm_synth_cdc_fixture:1:scored": "items_scored=0,1"}),
+    ("neg_cdc_fixture_lpf_overlap", DIAMOND_LSE, {"constraint:lm_synth_cdc_fixture:1:scored": "items_scored=setup:0,1 hold:0,1"}),
     ("diamond_rst_related_block_cell", DIAMOND_LSE, {"timing:timed:rst_stages": "timed_paths=0", "timing:timed:pad_rst_stages": "timed_paths=0"}),
     ("diamond_rst_related", DIAMOND_LSE, {"timing:untimed:clk_a_to_rst": "timed_paths=1 first=inst_dut/s_a_q_28->inst_dut/s_r_lmcdc_rst_i1"}),
     ("neg_chain_no_attr", DIAMOND_SYNPLIFY, {
@@ -265,7 +267,7 @@ class EvaluationTest(unittest.TestCase):
         self.assertIn("twice", message)
 
     def test_ignore_expected_reports_every_failure(self) -> None:
-        lines = check_lines("neg_cdc_fixture_lpf_overlap", "diamond", {"constraint:lm_synth_cdc_fixture:1:scored": "FAIL items_scored=0,1"})
+        lines = check_lines("neg_cdc_fixture_lpf_overlap", "diamond", {"constraint:lm_synth_cdc_fixture:1:scored": "FAIL items_scored=setup:0,1 hold:0,1"})
         self.assertEqual(judge("neg_cdc_fixture_lpf_overlap", DIAMOND_LSE, lines, ignore_expected=True)[0], "failed")
 
     def test_expectations_are_validated(self) -> None:
@@ -875,6 +877,9 @@ Lattice TRACE Report - {part}, Version Diamond (64-bit) 3.14.0.75.2
 Report Information
 ------------------
 Command line:    trce -v 10 -gt -sethld -sp 6 -sphld m -o top_impl1.twr top_impl1.ncd top_impl1.prf
+Design file:     top_impl1.ncd
+Preference file: top_impl1.prf
+Device,speed:    LFE5U-25F,{speed}
 Report level:    verbose report, limited to 10 items per preference
 --------------------------------------------------------------------------------
 
@@ -958,7 +963,9 @@ UNRELATED = "Not reported because source and destination domains are unrelated."
 
 def trace_report(globals_: str = "BLOCK ASYNCPATHS\nBLOCK RESETPATHS\n", transfer: str = UNRELATED) -> str:
     """A complete TRACE report (setup and hold) of the Diamond reset fixture, with the given global preferences and clock transfer."""
-    parts = "".join(TRACE_PART.format(part=part, globals=globals_, transfer=transfer) for part in ("Setup", "Hold"))
+    parts = "".join(
+        TRACE_PART.format(part=part, speed=speed, globals=globals_, transfer=transfer) for part, speed in (("Setup", "6"), ("Hold", "M"))
+    )
     return "Setup and Hold Report\n\n" + parts + TRACE_END
 
 
@@ -991,7 +998,7 @@ class TraceReportTest(unittest.TestCase):
                     self.assertRegex(rv.trace_report_error(path), "^LM_ERROR: TRACE report is (truncated|not recognized)")
             # a preference header without its items-scored line
             path.write_text(trace_report().replace("            2 items scored, 0 timing errors detected.\n", "", 1))
-            self.assertIn("has no items scored", rv.trace_report_error(path))
+            self.assertIn("has no complete items-scored line", rv.trace_report_error(path))
 
     def test_untimed_paths_need_positive_evidence(self) -> None:
         checks = self.checks(trace_report())
@@ -1022,6 +1029,186 @@ class TraceReportTest(unittest.TestCase):
             with self.subTest(spec=bad), self.assertRaisesRegex(ValueError, "timing_untimed"):
                 rv.validate_expectations("x", {"timing_untimed": [{**spec, **bad}]})
         rv.validate_expectations("x", {"timing_untimed": [{**spec, "because": "unrelated", "clocks": ["a", "b"]}]})
+
+
+TRACE_DATA = Path(__file__).resolve().parent / "data" / "diamond_trace"
+HOLD_TITLE = rv.trace_title("Hold")
+MAXDELAY_S1 = 'Preference: MAXDELAY FROM CELL "*_lmcdc_src*" TO CELL "*_lmcdc_s1*" 7.300000 ns MIN 0.000000 ns DATAPATH_ONLY ;'
+MAXDELAY_DST = 'Preference: MAXDELAY FROM CELL "*_lmcdc_src*" TO CELL "*_lmcdc_dst*" 7.300000 ns MIN 0.000000 ns DATAPATH_ONLY ;'
+
+
+def real_trace(name: str) -> str:
+    """A TRACE report archived from a real Diamond run (the install path on its loading line replaced)."""
+    return (TRACE_DATA / f"{name}.twr").read_text()
+
+
+def split_trace(text: str) -> tuple[str, str]:
+    """(setup part, hold part) of a TRACE report; the hold part starts with its title."""
+    index = text.index(HOLD_TITLE)
+    return text[:index], text[index:]
+
+
+def section_span(part: str, header: str) -> tuple[int, int]:
+    """Start and end of one preference section in a part of a TRACE report."""
+    start = part.index(header)
+    ends = [index for index in (part.find("\n=====", start), part.find("\nReport Summary\n", start)) if index >= 0]
+    return start, min(ends)
+
+
+def remove_last_path(part: str, header: str) -> str:
+    """The part without the last listed path of a section (its score unchanged)."""
+    start, end = section_span(part, header)
+    section = part[start:end]
+    first = section.rindex("\nPassed: ")
+    last = section.index("\nReport: ", first)
+    return part[:start] + section[:first] + section[last:] + part[end:]
+
+
+class RealTraceReportTest(unittest.TestCase):
+    """TRACE validation and Diamond checks on real archived reports and their mutations."""
+
+    def error(self, text: str) -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "trace.twr"
+            path.write_text(text)
+            return rv.trace_report_error(path)
+
+    def checks(self, case_name: str, text: str, analyses: dict[str, rv.TraceAnalysis] | None = None) -> dict[str, str]:
+        """The constraint, preference and timing checks of a case on a TRACE report (map report assumed valid)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            case_dir = Path(tmp)
+            (case_dir / "reports").mkdir()
+            (case_dir / "reports" / "trace.twr").write_text(text)
+            rv.diamond_report(case_dir, rv.wrapper_name(), ".mrp").parent.mkdir(parents=True, exist_ok=True)
+            rv.diamond_report(case_dir, rv.wrapper_name(), ".mrp").write_text("")
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(rv, "diamond_map_report_error", return_value=""))
+                if analyses is not None:
+                    stack.enter_context(mock.patch.object(rv, "trace_report_error", return_value=""))
+                    stack.enter_context(mock.patch.object(rv, "parse_trace", return_value=(analyses, "")))
+                lines = rv.diamond_checks(DIAMOND_LSE, CASES[case_name], case_dir)
+        prefixes = ("constraint:", "preference:", "timing:")
+        return {name: f"{status} {detail}" for status, name, detail in parse(lines) if name.startswith(prefixes)}
+
+    def test_archived_reports_are_complete(self) -> None:
+        for name in ("cdc_fixture_lse", "rst_related_block_cell_lse", "rst_gsr_off_synplify", "rst_gsr_off_no_block_synplify"):
+            with self.subTest(report=name):
+                self.assertEqual(self.error(real_trace(name)), "")
+
+    def test_every_cut_rejected(self) -> None:
+        """Cuts at every line end and in the middle of every line, and at every character of the end."""
+        text = real_trace("cdc_fixture_lse")
+        complete = len(text.rstrip("\n")) + 1
+        offsets = set(range(complete - 400, complete))
+        position = 0
+        for line in text[: complete - 1].splitlines(keepends=True):
+            offsets.update({position + len(line), position + max(1, len(line) // 2)})
+            position += len(line)
+        offsets = sorted(offset for offset in offsets if 0 < offset < complete)
+        rejected = [offset for offset in offsets if self.error(text[:offset]).startswith("LM_ERROR: TRACE report is")]
+        self.assertEqual(len(rejected), len(offsets))
+
+    def test_cut_closing_rule_rejected(self) -> None:
+        text = real_trace("cdc_fixture_lse")
+        body = text.rstrip("\n")
+        self.assertTrue(body.endswith("\n\n" + rv.TRACE_RULE))
+        for cut in (body[:-1] + "\n", body[:-40] + "\n\n", body):
+            with self.subTest(end=repr(cut[-5:])):
+                self.assertIn("no complete 'Timing summary (Setup and Hold):' and closing rules", self.error(cut))
+
+    def test_removed_hold_path_with_score_kept(self) -> None:
+        setup, hold = split_trace(real_trace("cdc_fixture_lse"))
+        self.assertIn("the hold analysis lists 3 paths for 'MAXDELAY", self.error(setup + remove_last_path(hold, MAXDELAY_DST)))
+
+    def test_removed_setup_score(self) -> None:
+        setup, hold = split_trace(real_trace("cdc_fixture_lse"))
+        line = MAXDELAY_DST + "\n            4 items scored, 0 timing errors detected.\n"
+        self.assertIn(line, setup)
+        error = self.error(setup.replace(line, MAXDELAY_DST + "\n") + hold)
+        self.assertIn("a preference section of the setup analysis has no complete items-scored line", error)
+
+    def test_removed_hold_body(self) -> None:
+        setup, hold = split_trace(real_trace("cdc_fixture_lse"))
+        start = hold.index("\n================================================================================\nPreference: ")
+        cut = hold[:start] + hold[hold.index("\nReport Summary\n") :]
+        self.assertIn("inconsistent", self.error(setup + cut))
+
+    def test_removed_maxdelay_path(self) -> None:
+        setup, hold = split_trace(real_trace("cdc_fixture_lse"))
+        self.assertIn("the setup analysis lists 0 paths for 'MAXDELAY", self.error(remove_last_path(setup, MAXDELAY_S1) + hold))
+
+    def test_spliced_setup_and_hold_rejected(self) -> None:
+        """Setup and hold of two runs whose designs differ only in a global preference."""
+        setup, _ = split_trace(real_trace("rst_gsr_off_synplify"))
+        _, hold = split_trace(real_trace("rst_gsr_off_no_block_synplify"))
+        self.assertIn("different global preferences", self.error(setup + hold))
+        setup, _ = split_trace(real_trace("cdc_fixture_lse"))
+        _, hold = split_trace(real_trace("rst_related_block_cell_lse"))
+        self.assertIn("inconsistent", self.error(setup + hold))
+
+    def test_maxdelay_min_scored_in_setup_and_hold(self) -> None:
+        checks = self.checks("cdc_fixture_constraints", real_trace("cdc_fixture_lse"))
+        self.assertEqual(checks["constraint:lm_synth_cdc_fixture:1:scored"], "PASS items_scored=setup:1 hold:1")
+        self.assertEqual(checks["constraint:lm_synth_cdc_fixture:2:scored"], "PASS items_scored=setup:4 hold:4")
+        # the hold analysis scores nothing for the first MAXDELAY: the report is inconsistent
+        setup, hold = split_trace(real_trace("cdc_fixture_lse"))
+        hold = remove_last_path(hold, MAXDELAY_S1).replace(
+            MAXDELAY_S1 + "\n            1 item scored, 0 timing errors detected.", MAXDELAY_S1 + "\n            0 items scored, 0 timing errors detected."
+        )
+        checks = self.checks("cdc_fixture_constraints", setup + hold)
+        self.assertRegex(checks["constraint:lm_synth_cdc_fixture:1:scored"], "^FAIL LM_ERROR: TRACE report is inconsistent")
+        # and when the analyses agree, the check still sees both scores
+        analyses, error = rv.parse_trace(real_trace("cdc_fixture_lse"))
+        self.assertEqual(error, "")
+        hold_sections = [
+            dataclasses.replace(section, scored=0) if section.preference.startswith("MAXDELAY FROM CELL \"*_lmcdc_src*\" TO CELL \"*_lmcdc_s1*\"") else section
+            for section in analyses["hold"].sections
+        ]
+        analyses = {**analyses, "hold": dataclasses.replace(analyses["hold"], sections=hold_sections)}
+        checks = self.checks("cdc_fixture_constraints", real_trace("cdc_fixture_lse"), analyses)
+        self.assertEqual(checks["constraint:lm_synth_cdc_fixture:1:scored"], "FAIL items_scored=setup:1 hold:0")
+
+    def test_reset_paths_on_real_report(self) -> None:
+        checks = self.checks("diamond_rst_related_block_cell", real_trace("rst_related_block_cell_lse"))
+        self.assertEqual(checks["timing:untimed:pad_to_rst"], "PASS timed_paths=0 evidence=asyncpaths global preference BLOCK ASYNCPATHS")
+        self.assertEqual(
+            checks["timing:untimed:clk_a_to_rst"],
+            "PASS timed_paths=0 evidence=blocked blocked_paths=1 first=inst_dut/s_a_q_28->inst_dut/s_r_lmcdc_rst_i1",
+        )
+        self.assertTrue(checks["timing:timed:rst_recovery"].startswith("PASS timed_paths="))
+        self.assertEqual(checks["preference:block_rst"], "PASS items_scored=setup:3 hold:3 expected=positive")
+
+    def test_untimed_rejected_when_either_analysis_times_the_path(self) -> None:
+        analyses, _ = rv.parse_trace(real_trace("rst_related_block_cell_lse"))
+        timed = (
+            "\nPassed: The following path meets requirements by 1.000ns\n\n"
+            "   Source:         FF         Q              inst_dut/s_a_q_28  (from clk_a_i_c +)\n"
+            "   Destination:    FF         Data in        inst_dut/s_r_lmcdc_rst_i1  (to clk_b_i_c +)\n"
+        )
+
+        def with_timed_path(analysis: rv.TraceAnalysis) -> rv.TraceAnalysis:
+            sections = [
+                dataclasses.replace(section, scored=section.scored + 1, text=section.text + timed) if section.preference.startswith("FREQUENCY PORT \"clk_b_i\"") else section
+                for section in analysis.sections
+            ]
+            return dataclasses.replace(analysis, sections=sections)
+
+        for timed_in in (("hold",), ("setup",), ("setup", "hold")):
+            with self.subTest(timed_in=timed_in):
+                modified = {name: with_timed_path(analysis) if name in timed_in else analysis for name, analysis in analyses.items()}
+                detail = self.checks("diamond_rst_related_block_cell", "", modified)["timing:untimed:clk_a_to_rst"]
+                if len(timed_in) == 1:
+                    self.assertEqual(detail, f"FAIL LM_ERROR: TRACE setup and hold evidence disagree: only the {timed_in[0]} analysis times the path")
+                else:
+                    self.assertEqual(detail, "FAIL timed_paths=1 first=inst_dut/s_a_q_28->inst_dut/s_r_lmcdc_rst_i1")
+
+    def test_contradictory_untimed_evidence_fails(self) -> None:
+        analyses, _ = rv.parse_trace(real_trace("rst_related_block_cell_lse"))
+        hold = analyses["hold"]
+        self.assertIn("\nBLOCK ASYNCPATHS\n", hold.text)
+        analyses = {**analyses, "hold": dataclasses.replace(hold, text=hold.text.replace("\nBLOCK ASYNCPATHS\n", "\n", 1))}
+        detail = self.checks("diamond_rst_related_block_cell", "", analyses)["timing:untimed:pad_to_rst"]
+        self.assertEqual(detail, "FAIL LM_ERROR: TRACE setup and hold evidence disagree: only the setup analysis states BLOCK ASYNCPATHS in force")
 
 
 class QuartusSdcTest(unittest.TestCase):

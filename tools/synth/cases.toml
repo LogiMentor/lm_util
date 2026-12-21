@@ -1129,7 +1129,7 @@ lpf_lines = ["MAXDELAY FROM CELL \"*_lmcdc_src*\" TO CELL \"*_lmcdc_s1*\" 7.3000
 # first one with 0 items scored
 
 [cases.expect_failed_checks.diamond]
-"constraint:lm_synth_cdc_fixture:1:scored" = 'items_scored=0,1'
+"constraint:lm_synth_cdc_fixture:1:scored" = 'items_scored=setup:0,1 hold:0,1'
 
 [[cases]]
 name = "neg_cdc_fixture_libero_pin_colon"

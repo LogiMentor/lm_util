@@ -1,1 +1,4 @@
 * text=auto eol=lf
+
+# Archived vendor reports: kept byte for byte (TRACE writes trailing spaces)
+tools/tests/data/** -whitespace

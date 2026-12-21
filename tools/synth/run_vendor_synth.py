@@ -1406,56 +1406,177 @@ def netlist_name_matches(name: str, signals: list[str]) -> bool:
     )
 
 
-TRACE_PREFERENCE = re.compile(r"^Preference: (.*?) ;\n\s+(\d+) items? scored", flags=re.MULTILINE)
-
-
-TRACE_SETUP_TITLE = "Lattice TRACE Report - Setup, Version"
-TRACE_HOLD_TITLE = "Lattice TRACE Report - Hold, Version"
-# the end of a complete TRACE report: the setup-and-hold summary and two rules
+TRACE_PREFERENCE = re.compile(
+    r"^Preference: (.*?) ;\n\s+(\d+) items? scored(?:, (\d+) timing errors? detected)?\.[ \t]*$", flags=re.MULTILINE
+)
+TRACE_ANALYSES = (("setup", "Setup"), ("hold", "Hold"))
+TRACE_RULE = "-" * 80
+TRACE_HEADER_FIELDS = ("Command line", "Design file", "Preference file", "Device,speed", "Report level")
+# the end of a complete TRACE report: the setup-and-hold summary and two
+# full rules, each line complete
 TRACE_END = re.compile(
     r"^Timing summary \(Setup and Hold\):\n-+\n\s*"
-    r"Timing errors: \d+ \(setup\), \d+ \(hold\)\n"
-    r"Score: \d+ \(setup\), \d+ \(hold\)\n"
-    r"Cumulative negative slack: \d+ \(\d+\+\d+\)\n"
-    r"-{20,}\n\s*-{20,}\s*\Z",
+    r"Timing errors: (\d+) \(setup\), (\d+) \(hold\)\n"
+    r"Score: (\d+) \(setup\), (\d+) \(hold\)\n"
+    r"Cumulative negative slack: (\d+) \((\d+)\+(\d+)\)\n"
+    + TRACE_RULE + r"\n\n" + TRACE_RULE + r"\n\n?\Z",
     flags=re.MULTILINE,
 )
 TRACE_UNRELATED = "Not reported because source and destination domains are unrelated."
 
 
-def trace_report_error(path: Path) -> str:
-    """Empty when a TRACE report is complete.
+def trace_title(name: str) -> str:
+    return f"Lattice TRACE Report - {name}, Version"
 
-    A complete report has the setup part and the hold part, each with its
-    preference sections, report summary, clock-domain analysis and timing
-    summary; every preference section states its items scored, both parts
-    list the same preferences, and the report ends with the setup-and-hold
-    summary (TRACE_END). An absent path can only prove something in such a
-    report.
+
+@dataclasses.dataclass
+class TraceSection:
+    """One preference section of a TRACE analysis."""
+
+    preference: str
+    scored: int
+    errors: int | None  # None for a BLOCK preference
+    text: str
+
+    @property
+    def blocking(self) -> bool:
+        return self.preference.upper().startswith("BLOCK")
+
+    @property
+    def items(self) -> list[tuple[str, str]]:
+        return trace_items(self.text)
+
+
+@dataclasses.dataclass
+class TraceAnalysis:
+    """The setup or the hold analysis of a TRACE report."""
+
+    name: str
+    text: str
+    header: dict[str, str]
+    limit: int
+    sections: list[TraceSection]
+    errors: int
+    score: int
+    slack: int
+    cover: str
+
+
+def parse_trace_analysis(name: str, title: str, text: str) -> tuple[TraceAnalysis | None, str]:
+    """(analysis, "") or (None, reason) for the text of one analysis."""
+    header = {}
+    for field in TRACE_HEADER_FIELDS:
+        match = re.search(rf"^{re.escape(field)}:\s+(.*?)\s*$", text, flags=re.MULTILINE)
+        if not match:
+            return None, f"no '{field}' in the {name} analysis"
+        header[field] = match.group(1)
+    limit = re.search(r"limited to (\d+) items per preference", header["Report level"])
+    if not limit:
+        return None, f"no item limit in the report level of the {name} analysis"
+    for heading in ("Report Summary", "Clock Domains Analysis"):
+        if not re.search(rf"^{re.escape(heading)}\s*$", text, flags=re.MULTILINE):
+            return None, f"no '{heading}' in the {name} analysis"
+    summary = re.search(
+        rf"^Timing summary \({title}\):\n-+\n\s*"
+        r"Timing errors: (\d+)\s+Score: (\d+)\n"
+        r"Cumulative negative slack: (\d+)\n\s*"
+        r"(Constraints cover \d+ paths?, \d+ nets?, and \d+ connections? \([\d.]+% coverage\))[ \t]*$",
+        text,
+        flags=re.MULTILINE,
+    )
+    if not summary:
+        return None, f"incomplete 'Timing summary ({title}):'"
+    body = text.split("\nReport Summary\n", 1)[0]
+    matches = list(TRACE_PREFERENCE.finditer(body))
+    if len(matches) != len(re.findall(r"^Preference: ", body, flags=re.MULTILINE)):
+        return None, f"a preference section of the {name} analysis has no complete items-scored line"
+    sections = []
+    for index, match in enumerate(matches):
+        stop = matches[index + 1].start() if index + 1 < len(matches) else len(body)
+        errors = None if match.group(3) is None else int(match.group(3))
+        section = TraceSection(match.group(1).strip(), int(match.group(2)), errors, body[match.start() : stop])
+        if section.blocking != (errors is None):
+            return None, f"malformed items-scored line for '{section.preference}' in the {name} analysis"
+        listed = len(section.items)
+        if listed != min(section.scored, int(limit.group(1))):
+            return None, f"the {name} analysis lists {listed} paths for '{section.preference}', which scores {section.scored}"
+        sections.append(section)
+    errors = int(summary.group(1))
+    if sum(section.errors or 0 for section in sections) != errors:
+        return None, f"the timing errors of the {name} preferences do not add up to its summary ({errors})"
+    analysis = TraceAnalysis(
+        name, text, header, int(limit.group(1)), sections, errors, int(summary.group(2)), int(summary.group(3)), summary.group(4)
+    )
+    return analysis, ""
+
+
+def parse_trace(text: str) -> tuple[dict[str, TraceAnalysis], str]:
+    """({"setup": ..., "hold": ...}, "") for a complete, consistent TRACE report, else ({}, reason).
+
+    Each analysis is validated on its own (header, report summary,
+    clock-domain analysis, timing summary with errors, score, cumulative
+    slack and coverage, every preference section with its items scored and
+    as many listed paths as it scores up to the item limit, timing errors
+    that add up); then both together (the same run header apart from the
+    speed grade, the same preferences with the same scores and, within the
+    item limit, the same listed paths, the same coverage) and against the
+    final setup-and-hold summary, which must end the report with two full
+    rules.
     """
+    setup_title, hold_title = trace_title("Setup"), trace_title("Hold")
+    if text.count(setup_title) != 1:
+        return {}, "not recognized" if setup_title not in text else "inconsistent: several setup analyses"
+    if text.count(hold_title) != 1:
+        return {}, "truncated: no hold analysis" if hold_title not in text else "inconsistent: several hold analyses"
+    setup_text, _, hold_text = text.partition(hold_title)
+    if setup_title not in setup_text:
+        return {}, "inconsistent: the hold analysis precedes the setup analysis"
+    analyses: dict[str, TraceAnalysis] = {}
+    for (name, title), part in zip(TRACE_ANALYSES, (setup_text, hold_title + hold_text)):
+        analysis, reason = parse_trace_analysis(name, title, part)
+        if analysis is None:
+            return {}, f"truncated: {reason}"
+        analyses[name] = analysis
+    setup, hold = analyses["setup"], analyses["hold"]
+    for field in TRACE_HEADER_FIELDS:
+        a, b = setup.header[field], hold.header[field]
+        if field == "Device,speed":
+            a, b = a.rsplit(",", 1)[0], b.rsplit(",", 1)[0]
+        if a != b:
+            return {}, f"inconsistent: '{field}' differs between the setup and hold analyses"
+    if [(s.preference, s.scored) for s in setup.sections] != [(s.preference, s.scored) for s in hold.sections]:
+        return {}, "inconsistent: the setup and hold analyses list different preferences or scores"
+    for a, b in zip(setup.sections, hold.sections):
+        if a.scored <= setup.limit and sorted(a.items) != sorted(b.items):
+            return {}, f"inconsistent: the setup and hold analyses list different paths for '{a.preference}'"
+    if setup.cover != hold.cover:
+        return {}, "inconsistent: the setup and hold analyses cover different paths"
+    if trace_global_preferences(setup.text) != trace_global_preferences(hold.text):
+        return {}, "inconsistent: the setup and hold analyses list different global preferences"
+    # TRACE may list the lines of a clock domain in another order in the hold analysis
+    if sorted(trace_clock_domain_lines(setup.text)) != sorted(trace_clock_domain_lines(hold.text)):
+        return {}, "inconsistent: the setup and hold analyses report different clock domains"
+    end = TRACE_END.search(text)
+    if not end:
+        return {}, "truncated: no complete 'Timing summary (Setup and Hold):' and closing rules at the end"
+    values = [int(value) for value in end.groups()]
+    if values[:4] != [setup.errors, hold.errors, setup.score, hold.score] or values[5:] != [setup.slack, hold.slack] or values[4] != values[5] + values[6]:
+        return {}, "inconsistent: the setup-and-hold summary does not match the setup and hold analyses"
+    return analyses, ""
+
+
+def trace_report_error(path: Path) -> str:
+    """Empty when a TRACE report is complete and consistent (parse_trace)."""
     kind = "TRACE report"
     text, error = read_report(path, kind)
     if error:
         return error
-    if TRACE_SETUP_TITLE not in text:
-        return f"LM_ERROR: {kind} is not recognized: {path.name}"
-    if TRACE_HOLD_TITLE not in text:
-        return f"LM_ERROR: {kind} is truncated: {path.name}: no hold analysis"
-    setup, _, hold = text.partition(TRACE_HOLD_TITLE)
-    for part, name, summary in ((setup, "setup", "Timing summary (Setup):"), (hold, "hold", "Timing summary (Hold):")):
-        for heading in ("Report Summary", "Clock Domains Analysis", summary):
-            if not re.search(rf"^{re.escape(heading)}\s*$", part, flags=re.MULTILINE):
-                return f"LM_ERROR: {kind} is truncated: {path.name}: no '{heading}' in the {name} analysis"
-        if not re.search(rf"^{re.escape(summary)}\n-+\n\s*Timing errors: \d+", part, flags=re.MULTILINE):
-            return f"LM_ERROR: {kind} is truncated: {path.name}: incomplete '{summary}'"
-        headers = len(re.findall(r"^Preference: ", part, flags=re.MULTILINE))
-        if headers != len(TRACE_PREFERENCE.findall(part)):
-            return f"LM_ERROR: {kind} is truncated: {path.name}: a preference section of the {name} analysis has no items scored"
-    if [match.group(1) for match in TRACE_PREFERENCE.finditer(setup)] != [match.group(1) for match in TRACE_PREFERENCE.finditer(hold)]:
-        return f"LM_ERROR: {kind} is truncated: {path.name}: the setup and hold analyses list different preferences"
-    if not TRACE_END.search(text):
-        return f"LM_ERROR: {kind} is truncated: {path.name}: no complete 'Timing summary (Setup and Hold):' at the end"
-    return ""
+    _, reason = parse_trace(text)
+    if not reason:
+        return ""
+    # reason: "<state>" or "<state>: <detail>", state being not recognized, truncated or inconsistent
+    state, _, detail = reason.partition(": ")
+    return f"LM_ERROR: {kind} is {state}: {path.name}" + (f": {detail}" if detail else "")
 
 
 UNTIMED_REASONS = {
@@ -1468,46 +1589,63 @@ UNTIMED_REASONS = {
 }
 
 
-def trace_untimed_evidence(text: str, sections: list[tuple[str, int, str]], spec: dict[str, Any]) -> str:
-    """Positive evidence that TRACE leaves a path untimed, for the reason the spec declares.
+def path_hits(sections: list[TraceSection], spec: dict[str, Any], blocking: bool) -> list[str]:
+    """source->destination of the listed paths that match a path spec, under timing (or BLOCK) preferences."""
+    return [
+        f"{src}->{dst}"
+        for section in sections
+        if section.blocking == blocking
+        for src, dst in section.items
+        if fnmatch.fnmatchcase(src, spec["from"]) and fnmatch.fnmatchcase(dst, spec["to"])
+    ]
 
-    Returns "evidence=<reason> ..." when the complete report states the
-    reason, otherwise "evidence=none expected=<reason> ...". The absence of
-    the path from the timed sections alone proves nothing.
+
+def trace_untimed_evidence(analyses: dict[str, TraceAnalysis], spec: dict[str, Any]) -> str:
+    """Positive evidence, in both analyses, that TRACE leaves a path untimed for the reason the spec declares.
+
+    Returns "evidence=<reason> ..." when both the setup and the hold
+    analysis state the reason, "evidence=none expected=<reason> ..." when
+    neither does, and an LM_ERROR when they disagree. The absence of the
+    path from the timed sections alone proves nothing.
     """
     reason = spec.get("because")
-    if reason == "asyncpaths":
-        found = "BLOCK ASYNCPATHS" in trace_global_preferences(text)
-        detail = "global preference BLOCK ASYNCPATHS"
-    elif reason == "unrelated":
-        source, destination = spec["clocks"]
-        found = trace_unrelated_transfer(text, source, destination)
-        detail = f"transfer {source}->{destination} not reported, unrelated clocks"
-    elif reason == "blocked":
-        blocked = [
-            f"{src}->{dst}"
-            for pref, _, section in sections
-            if pref.upper().startswith("BLOCK")
-            for src, dst in trace_items(section)
-            if fnmatch.fnmatchcase(src, spec["from"]) and fnmatch.fnmatchcase(dst, spec["to"])
-        ]
-        found = bool(blocked)
-        detail = f"blocked_paths={len(blocked)}" + (f" first={blocked[0]}" if blocked else "")
-    else:
-        return f"evidence=none expected={reason}: LM_ERROR: unknown reason"
-    return f"evidence={reason} {detail}" if found else f"evidence=none expected={reason} ({detail} not found)"
+    found: dict[str, bool] = {}
+    for name, analysis in analyses.items():
+        if reason == "asyncpaths":
+            found[name] = "BLOCK ASYNCPATHS" in trace_global_preferences(analysis.text)
+            detail = "global preference BLOCK ASYNCPATHS"
+        elif reason == "unrelated":
+            source, destination = spec["clocks"]
+            found[name] = trace_unrelated_transfer(analysis.text, source, destination)
+            detail = f"transfer {source}->{destination} not reported, unrelated clocks"
+        elif reason == "blocked":
+            blocked = path_hits(analysis.sections, spec, blocking=True)
+            found[name] = bool(blocked)
+            if name == "setup":
+                detail = f"blocked_paths={len(blocked)}" + (f" first={blocked[0]}" if blocked else "")
+        else:
+            return f"evidence=none expected={reason}: LM_ERROR: unknown reason"
+    if found["setup"] != found["hold"]:
+        stated = "setup" if found["setup"] else "hold"
+        return f"LM_ERROR: TRACE setup and hold evidence disagree: only the {stated} analysis states {UNTIMED_REASONS[reason]}"
+    return f"evidence={reason} {detail}" if found["setup"] else f"evidence=none expected={reason} ({detail} not found)"
 
 
 def trace_global_preferences(text: str) -> list[str]:
-    """Global preferences in force (BLOCK ASYNCPATHS, ...), listed after the report information of the setup part."""
+    """Global preferences in force (BLOCK ASYNCPATHS, ...), listed after the report information of an analysis."""
     match = re.search(r"^Report level:[^\n]*\n-+\n(.*?)^-+\n", text, flags=re.MULTILINE | re.DOTALL)
     return [" ".join(line.split()) for line in match.group(1).splitlines() if line.strip()] if match else []
 
 
+def trace_clock_domain_lines(text: str) -> list[str]:
+    """The non-empty lines of the clock-domain analysis of an analysis."""
+    analysis = text.partition("\nClock Domains Analysis")[2].partition("\nTiming summary (")[0]
+    return [line.rstrip() for line in analysis.splitlines() if line.strip() and not set(line.strip()) <= {"-"}]
+
+
 def trace_unrelated_transfer(text: str, source_port: str, destination_port: str) -> bool:
-    """True when the setup clock-domain analysis reports the transfer between two clock ports as not reported because the clocks are unrelated."""
-    setup = text.partition(TRACE_HOLD_TITLE)[0]
-    analysis = setup.partition("\nClock Domains Analysis")[2].partition("\nTiming summary (Setup):")[0]
+    """True when the clock-domain analysis of an analysis reports the transfer between two clock ports as not reported because the clocks are unrelated."""
+    analysis = text.partition("\nClock Domains Analysis")[2].partition("\nTiming summary (")[0]
     # one top-level block per destination clock domain, its sources indented below
     for block in re.split(r"\n(?=Clock Domain: )", analysis):
         if not re.match(rf"Clock Domain: \S+\s+Source: {re.escape(destination_port)}\.PAD\b", block):
@@ -1529,17 +1667,6 @@ def lpf_tokens(command: str) -> list[str]:
         else:
             tokens.append(token.upper())
     return tokens
-
-
-def trace_sections(text: str) -> list[tuple[str, int, str]]:
-    """(preference, items scored, section text) of the setup analysis of a TRACE report."""
-    setup = text.split("Timing summary (Setup):", 1)[0]
-    matches = list(TRACE_PREFERENCE.finditer(setup))
-    sections = []
-    for index, match in enumerate(matches):
-        stop = matches[index + 1].start() if index + 1 < len(matches) else len(setup)
-        sections.append((match.group(1).strip(), int(match.group(2)), setup[match.start() : stop]))
-    return sections
 
 
 def trace_items(section: str) -> list[tuple[str, str]]:
@@ -1628,31 +1755,47 @@ def diamond_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]
     if constraints or case.timing_paths or case.preference_checks:
         twr_path = case_dir / "reports" / "trace.twr"
         twr_error = trace_report_error(twr_path)
-        twr_text = "" if twr_error else twr_path.read_text(encoding="utf-8", errors="ignore")
-        sections = trace_sections(twr_text)
+        analyses: dict[str, TraceAnalysis] = {}
+        if not twr_error:
+            analyses, _ = parse_trace(twr_path.read_text(encoding="utf-8", errors="ignore"))
+
+        def scores(preference: str) -> dict[str, list[int]]:
+            """Items scored by every occurrence of a preference, per analysis."""
+            return {
+                name: [s.scored for s in analysis.sections if lpf_tokens(s.preference) == lpf_tokens(preference)]
+                for name, analysis in analyses.items()
+            }
+
+        def scores_detail(found: dict[str, list[int]]) -> str:
+            if not any(found.values()):
+                return "items_scored=none"
+            return "items_scored=" + " ".join(f"{name}:{','.join(str(v) for v in values) or 'none'}" for name, values in found.items())
+
         for label, command, _ in constraints:
-            match = [scored for pref, scored, _ in sections if lpf_tokens(pref) == lpf_tokens(command)]
             if twr_error or map_error:
                 check(f"constraint:{label}:applied", False, twr_error or map_error)
                 if is_scored_preference(command):
                     check(f"constraint:{label}:scored", False, twr_error or map_error)
                 continue
+            found = scores(command)
             # a DEFINE is not a timing preference: applied when the map
             # report states no preference error
-            applied = bool(match) or not is_scored_preference(command)
-            check(f"constraint:{label}:applied", applied, "" if applied else "preference not in the TRACE report")
+            applied = all(found.values()) or not is_scored_preference(command)
+            check(f"constraint:{label}:applied", applied, "" if applied else "preference not in both TRACE analyses")
             if is_scored_preference(command):
                 # preferences that cover the same paths: TRACE scores the paths
                 # under the last one only and the others show 0 items scored,
-                # so every occurrence must score (one LogiMentor CDC file per design)
-                scored = ",".join(str(value) for value in match) or "none"
-                check(f"constraint:{label}:scored", bool(match) and min(match) > 0, f"items_scored={scored}")
+                # so every occurrence must score, in the setup and in the hold
+                # analysis (one LogiMentor CDC file per design)
+                ok = all(values and min(values) > 0 for values in found.values())
+                check(f"constraint:{label}:scored", ok, scores_detail(found))
         if constraints:
             pref_errors = [line.strip() for line in map_text.splitlines() if re.search(r"(Syntax|Semantic) error|preference .*(ignored|error)", line, flags=re.IGNORECASE)]
             check("constraints:valid", not map_error and not pref_errors, map_error or f"preference_errors={len(pref_errors)}" + (f" first={pref_errors[0]}" if pref_errors else ""))
         for spec in case.preference_checks:
-            # a preference of lpf_lines: present in TRACE, every occurrence
-            # with the expected score (positive: applied; zero: overridden)
+            # a preference of lpf_lines: present in both TRACE analyses, every
+            # occurrence with the expected score (positive: applied; zero:
+            # overridden)
             name = f"preference:{spec['label']}"
             if twr_error or map_error:
                 check(name, False, twr_error or map_error)
@@ -1660,30 +1803,40 @@ def diamond_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]
             if spec.get("scored") not in {"positive", "zero"}:
                 check(name, False, f"LM_ERROR: preference_checks.{spec['label']}: scored must be 'positive' or 'zero'")
                 continue
-            match = [scored for pref, scored, _ in sections if lpf_tokens(pref) == lpf_tokens(spec["preference"])]
-            ok = bool(match) and (min(match) > 0 if spec["scored"] == "positive" else max(match) == 0)
-            check(name, ok, f"items_scored={','.join(str(value) for value in match) or 'none'} expected={spec['scored']}")
+            found = scores(spec["preference"])
+            if spec["scored"] == "positive":
+                ok = all(values and min(values) > 0 for values in found.values())
+            else:
+                ok = all(values and max(values) == 0 for values in found.values())
+            check(name, ok, f"{scores_detail(found)} expected={spec['scored']}")
         for kind, spec in case.timing_paths:
             name = f"timing:{kind}:{spec['label']}"
             if twr_error:
                 check(name, False, twr_error)
                 continue
             # paths a BLOCK preference lists are removed from the analysis
-            items = [item for pref, _, section in sections if not pref.upper().startswith("BLOCK") for item in trace_items(section)]
-            # TRACE lists every scored path up to -v items; a section that
-            # lists fewer cannot prove a path untimed
-            incomplete = [pref for pref, scored, section in sections if len(trace_items(section)) != min(scored, DIAMOND_TRACE_ITEMS)]
-            if incomplete:
-                check(name, False, f"LM_ERROR: TRACE report lists fewer paths than scored for '{incomplete[0]}'")
+            hits = {analysis_name: path_hits(analysis.sections, spec, blocking=False) for analysis_name, analysis in analyses.items()}
+            if bool(hits["setup"]) != bool(hits["hold"]):
+                stated = "setup" if hits["setup"] else "hold"
+                check(name, False, f"LM_ERROR: TRACE setup and hold evidence disagree: only the {stated} analysis times the path")
                 continue
-            hits = [f"{src}->{dst}" for src, dst in items if fnmatch.fnmatchcase(src, spec["from"]) and fnmatch.fnmatchcase(dst, spec["to"])]
-            if kind == "timed" or hits:
-                ok = not hits if kind == "untimed" else bool(hits)
-                check(name, ok, f"timed_paths={len(hits)}" + (f" first={hits[0]}" if hits else ""))
+            if kind == "timed" or hits["setup"]:
+                ok = not hits["setup"] if kind == "untimed" else bool(hits["setup"])
+                check(name, ok, f"timed_paths={len(hits['setup'])}" + (f" first={hits['setup'][0]}" if hits["setup"] else ""))
+                continue
+            # TRACE lists the scored paths up to its item limit: beyond it, an
+            # absent path may still be timed
+            beyond = [(a.name, s) for a in analyses.values() for s in a.sections if not s.blocking and s.scored > a.limit]
+            if beyond:
+                analysis_name, section = beyond[0]
+                check(name, False, f"LM_ERROR: the TRACE {analysis_name} analysis lists only {analyses[analysis_name].limit} of {section.scored} paths for '{section.preference}'")
                 continue
             # an untimed path needs positive evidence of why TRACE does not time it
-            evidence = trace_untimed_evidence(twr_text, sections, spec)
-            check(name, not evidence.startswith("evidence=none"), f"timed_paths=0 {evidence}")
+            evidence = trace_untimed_evidence(analyses, spec)
+            if evidence.startswith("LM_ERROR"):
+                check(name, False, evidence)
+            else:
+                check(name, not evidence.startswith("evidence=none"), f"timed_paths=0 {evidence}")
     return lines
 
 
