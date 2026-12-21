@@ -215,6 +215,8 @@ When synthesis completes, Vivado reports include:
 | `lm_util_ccd_switch` | Clock-domain level switch controlled by set/clear pulses. | `g_priority_lo`, `g_or_high`, `g_and_low` |
 | `lm_util_ccd_sync_bus` | Request/ready bus transfer across clock domains. | `g_bus_width`, `g_meta_levels` |
 | `lm_util_ccd_sync_pulse` | Pulse transfer across clock domains with busy feedback. | `g_delay_len` |
+| `lm_util_cdc_bits` | Per-bit multi-flop synchronizer for levels and quasi-static bits. | `g_width`, `g_stages` |
+| `lm_util_cdc_reset` | Reset synchronizer: asynchronous assertion, synchronous release. | `g_stages`, `g_arst_lvl` |
 | `lm_util_clock_gen` | Clock divider/pulse generator for simulation and simple derived clocks. | `g_clock_div`, `g_clock_phase`, `g_pos_duty_cycle` |
 | `lm_util_clock_measure` | Counts an unknown clock against a reference clock window. | `g_ref_clock_freq`, `g_clock_width` |
 | `lm_util_clock_mux` | Clock mux using gated-clock style logic. | `g_num_clocks` |
@@ -344,6 +346,14 @@ Use `tools/synth/cases.toml` to add or tune cases when a module is sensitive to
 a specific vendor or family.
 
 ## CDC Attributes and Timing Constraints
+
+The `lm_util_cdc_*` units (`lm_util_cdc_bits`, `lm_util_cdc_reset`) follow
+the clock-domain crossing rules R150 to R156 of the coding standard: their
+registers carry reserved name tokens and one attribute block for every
+tool, and their timing constraints are the vendor files of `constraints/`,
+which select registers by those tokens only. See the README section
+"Clock-Domain Crossing Units" and `constraints/README.md`. The rest of
+this section describes the older units.
 
 The synchronizer chains (`lm_util_ccd_resync`, `lm_util_ccd_sync_pulse`,
 `lm_util_async_reset`, `lm_util_clock_measure`, `lm_util_clock_mux`) carry

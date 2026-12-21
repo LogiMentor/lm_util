@@ -221,7 +221,8 @@ at the generated scripts:
   small module, and the register is the primitive of that wrapper. A chain
   register is an `FD1*`/`FL1*` slice flip-flop whose leaf name is the
   signal name with an optional index or the suffix that synthesis adds to
-  a bit (`_i0`, `_78`, `_0__70` for LSE). An I/O register fails
+  a bit (`_i0`, `_78`, `_0__70` for LSE; `_0__i2` and `_1[[0__12` for an
+  array of vectors). An I/O register fails
   `chain:<label>:cell_type`: an `IFS1*`/`OFS1*` primitive, or any register
   inside an I/O logic block (`<port>_MGIOL`, where the output register is
   an `FD1P3DX`). Synplify names a register packed into an I/O cell
@@ -238,6 +239,30 @@ at the generated scripts:
   register is an `SLE` cell (a `RAM*` cell matching the chain fails
   `cell_type`), `registers` counts the `SLE` cells and `no_shift_register`
   requires no `RAM*` cell. `no_warnings` reads the Synplify log.
+
+Every case with `chains` also checks that no synchronizer stage sits in an
+I/O register (`chains:no_io_register`), where the routing from the pin or
+to the first stage of the next domain is not under the control of the
+constraints:
+
+- Vivado: after the other checks, `opt_design` and `place_design`; every
+  chain cell must be placed, and none on an `ILOGIC`/`OLOGIC` site (detail
+  `placed=<n> io=<cells>`). The placer chooses the I/O registers, so the
+  check runs on placed cells.
+- Quartus: the `Input Pins` and `Output Pins` panels of the Fitter report
+  must say `no` in every `Input Register`, `Output Register` and
+  `Output Enable Register` cell (detail `io_registers=<n> pins=<pins>`);
+  a value other than `yes`/`no` or a missing or cut panel is an
+  `LM_ERROR`.
+- Diamond: no chain register is an `IFS1*`/`OFS1*`/`IFD1*`/`OFD1*`
+  primitive or lies in an I/O logic block (detail
+  `registers=<n> io=<registers>`).
+- Libero: the flow also runs PLACEROUTE, and the compile resource report
+  must count no `I/O Register Flip-Flops` (detail `io_registers=<n>`; the
+  report gives a count only, so the whole design is checked).
+
+With Vivado and Diamond a chain with no register found fails the check
+(`placed=0`, `registers=0`): there is nothing to check.
 
 Synplify warns (MT420, MT529) about clocks it has to infer, naming the
 source file; the runner gives it the case clocks (`create_clock` in a
@@ -478,6 +503,31 @@ therefore checked for both its maximum and its minimum delay.
 `"zero"` (present, but every occurrence scores 0 items: overridden), as
 check `preference:<label>`.
 
+### CDC constraint files
+
+A case with `constraint_files = true` loads the LogiMentor CDC constraint
+files of `constraints/` (see `constraints/README.md`) for the roles in
+`constraint_roles` (`s1`, `dst`, `rst`), in addition to its other
+constraints:
+
+- Vivado and Quartus: the procedural file is one item,
+  `constraint:lm_util_cdc:file:applied` (it loads without a Tcl error)
+  and `constraint:lm_util_cdc:file:log`: the list `::lmcdc::log` of the
+  constraints it applied must equal `constraint_log.vivado` or
+  `constraint_log.quartus` of the case, entry by entry, so a missing,
+  duplicated or changed constraint or a wrong value fails. The
+  exceptions of the log count towards `constraints:listed`; Quartus reads
+  the file as an `SDC_FILE` after the project SDC.
+- Libero and Diamond: the template is filled in as a consumer would. The
+  runner keeps the sections of the listed roles; a line with
+  `<src_clock>` is repeated for every case clock, with `<max_delay_ns>`
+  min(T_src, shortest other period), and `<max_delay_ns>` on the other
+  lines is the shortest period. The resulting commands are labelled
+  `lm_util_cdc:<n>` and checked like constraint examples (`objects`,
+  `applied`, `listed`; `applied` and `scored` on Diamond). An unknown
+  placeholder, a section that mixes lines with and without `<src_clock>`
+  or a missing section is an error.
+
 Cases can also restrict themselves to some tools with `tools`, and an
 observation case can list checks that must pass in `expect_passed_checks`
 next to the ones that must fail.
@@ -531,6 +581,25 @@ Findings:
   accepts a pin only as a physical component pin (`BLOCK COMP ... PIN`),
   which is not stable across designs.
 - `BLOCK RESETPATHS` does not remove any of these paths.
+
+The LogiMentor Diamond constraint file therefore has no active reset
+preference. For related clocks it gives a commented recipe that blocks the
+path from the consumer's own reset source only:
+`BLOCK PATH FROM CELL "<consumer reset source>" TO CELL "*_lmcdc_rst*";`.
+The case `cdc_reset_related_block_from` (fixture
+`fixtures/lm_synth_cdc_reset.vhd`, Synplify Pro and LSE) checks that this
+preference scores items in both analyses, that the assertion path from the
+other clock is blocked, and that the paths between the stages and the
+recovery paths stay timed; `cdc_reset` checks the same timed paths with
+unrelated clocks and a pad source, where TRACE times no assertion path.
+
+With the default GSR inference, Map can implement the clear of a reset
+synchronizer through the global set/reset network. TRACE then reports no
+transfer from the other clock, and the `BLOCK PATH FROM CELL` above scores
+0 items. The assertion stays asynchronous and the release still goes
+through the stages; the cases `cdc_reset` and
+`cdc_reset_related_block_from` turn GSR inference off
+(`diamond_strategy`) so that TRACE shows the paths they check.
 
 ## Sensitive Cases
 

@@ -42,6 +42,8 @@ library.
 | `lm_util_bitsum` | Population count helper. |
 | `lm_util_ccd_resync` | Multi-stage clock-domain resynchronizer. To be deprecated (see below). |
 | `lm_util_ccd_switch` | Cross-clock-domain level switch helper. |
+| `lm_util_cdc_bits` | Per-bit multi-flop synchronizer for levels and quasi-static bits. |
+| `lm_util_cdc_reset` | Reset synchronizer: asynchronous assertion, synchronous release. |
 | `lm_util_ccd_sync_bus` | Handshaked bus transfer across clock domains. To be deprecated (see below). |
 | `lm_util_ccd_sync_pulse` | Pulse transfer across clock domains. To be deprecated (see below). |
 | `lm_util_clock_gen` | Simulation-oriented clock divider/generator. |
@@ -71,6 +73,67 @@ Planned deprecation: `lm_util_ccd_resync`, `lm_util_ccd_sync_bus`,
 (issue "Deprecate lm_util_ccd_* clock-domain-crossing units and
 lm_util_async_reset"). `lm_util_ccd_switch` is a single-clock unit and is
 not affected. Until then these units are kept unchanged.
+
+## Clock-Domain Crossing Units
+
+The `lm_util_cdc_*` units are self-contained: one file each, with no
+dependency on other lm_util units or on `lm_util_pkg`, so that an IP can
+copy a single file. Their synchronizer registers carry reserved name tokens
+(`_lmcdc_s1`, `_lmcdc_sn`, `_lmcdc_rst`) and one attribute block that every
+supported synthesis tool reads (Vivado, Quartus, Synplify Pro for Lattice
+and Microchip, LSE); the timing constraints of `constraints/` select the
+registers by these tokens only. Copy and rename them as rules R150 to R156
+of the [coding standard](docs/LM_VHDL_coding_standard.md) describe: rename
+the library, entity and file, keep the token signal names and the
+attribute block, and record the origin repository and commit in the
+header. A design uses exactly one LogiMentor CDC constraint file per
+vendor, also when several IPs embed these units (see
+[constraints/README.md](constraints/README.md)).
+
+The generics have no defaults. For `g_stages` (2 to 8), 2 is the normal
+choice; use 3 for clock rates near the device limit or a tight MTBF
+requirement: each extra stage adds a full destination period of settling
+time to the metastability resolution, at the cost of one more cycle of
+latency. The synchronizer stages have no reset; they settle within
+`g_stages` edges of a running clock.
+
+### `lm_util_cdc_bits`
+
+Each bit of `src_data_i` crosses into the `clk_dst_i` domain through
+`g_stages` flip-flops of its own (`g_width` 1 to 1024).
+
+- Ports: `clk_dst_i`, `src_data_i(g_width-1 downto 0)`,
+  `dst_data_o(g_width-1 downto 0)`.
+- Latency: `g_stages` destination edges after the input changes, one more
+  when the change falls too close to an edge.
+- Use it for levels, quasi-static flags and slow single-bit signals. The
+  bits are synchronized independently: bits that change together can
+  appear on different destination edges, so it is not suitable for a bus
+  or a counter. A level must stay stable for at least two destination
+  periods to be seen.
+- Every bit must come directly from a launch register of the source domain
+  that the consumer names `s_<name>_lmcdc_src` and gives the `_lmcdc_src`
+  attributes (rule R154), or, for an asynchronous signal from outside the
+  FPGA, directly from an input pin.
+- Constraint sections: `s1`.
+
+### `lm_util_cdc_reset`
+
+Asynchronous assertion, synchronous release of a reset in the `clk_i`
+domain.
+
+- Generics: `g_stages` (2 to 8), `g_arst_lvl` (active level of `arst_i`).
+- Ports: `clk_i`, `arst_i`, `rst_n_o` (active low).
+- `rst_n_o` goes low as soon as `arst_i` is active, without a clock edge,
+  and goes high on the `g_stages`-th rising edge of `clk_i` after the
+  release (one edge later when the release falls too close to an edge).
+- `arst_i` may come from a pad or from any clock domain. `rst_n_o` is
+  driven by the last stage, a register of the `clk_i` domain, so the
+  recovery and removal paths of the logic it resets stay timed.
+- Constraint sections: `rst`. The only cut in the constraint files is a
+  false path to the asynchronous clear pins of the stages. Diamond needs no
+  preference when the project LPF contains `BLOCK ASYNCPATHS`; see
+  `constraints/README.md` for related clocks.
 
 ## Verification
 
@@ -150,9 +213,10 @@ version.
 
 ## Reset Strategy
 
-Most utility cores use active-low synchronous reset. `lm_util_async_reset` is
-the exception: it accepts an asynchronous reset input and releases reset
-synchronously in the target clock domain.
+Most utility cores use active-low synchronous reset. `lm_util_cdc_reset`
+(and the older `lm_util_async_reset`, to be deprecated) is the exception:
+it accepts an asynchronous reset input and releases reset synchronously in
+the target clock domain.
 
 ## License
 
