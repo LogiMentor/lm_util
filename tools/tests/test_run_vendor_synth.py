@@ -1364,3 +1364,130 @@ class LockAndTerminationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+def cdc_case(**options: object) -> rv.SynthCase:
+    """A two-clock case that loads the CDC constraint files (clk_a_i 10 ns, clk_b_i 7.3 ns)."""
+    base: dict[str, object] = {
+        "clocks": {"clk_a_i": 10.0, "clk_b_i": 7.3},
+        "constraint_files": True,
+        "constraint_roles": ["s1"],
+        "constraint_log": {
+            "vivado": ["set_max_delay -datapath_only 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4", "set_bus_skew 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4"],
+            "quartus": [
+                "set_max_delay 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4",
+                "set_min_delay 0.000 clk_clk_a_i->clk_clk_b_i from=4 to=4",
+                "set_max_skew 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4",
+            ],
+        },
+    }
+    return rv.SynthCase(name="cdc", entity="e", category="cdc", generics={}, ports=[], tags=[], description="", options={**base, **options})
+
+
+class ConstraintFileTest(unittest.TestCase):
+    """The LogiMentor CDC constraint files as the runner loads them."""
+
+    def test_template_sections_of_the_vendor_files(self) -> None:
+        for tool in ("libero", "diamond"):
+            sections = rv.template_sections(rv.rel_to_repo(rv.CONSTRAINT_FILES[tool]).read_text(encoding="utf-8"))
+            self.assertEqual(sorted(sections), sorted(rv.CONSTRAINT_ROLES), tool)
+        diamond = rv.template_sections(rv.rel_to_repo(rv.CONSTRAINT_FILES["diamond"]).read_text(encoding="utf-8"))
+        # no active reset preference on Diamond
+        self.assertEqual(diamond["rst"], [])
+
+    def test_templates_filled_in_for_the_clocks(self) -> None:
+        self.assertEqual(
+            rv.template_commands(cdc_case(), "libero"),
+            [
+                "set_max_delay 7.300 -ignore_clock_latency -from [get_clocks {clk_clk_a_i}] -to [get_pins {*_lmcdc_s1*/D}]",
+                "set_min_delay 0.000 -ignore_clock_latency -from [get_clocks {clk_clk_a_i}] -to [get_pins {*_lmcdc_s1*/D}]",
+                "set_max_delay 7.300 -ignore_clock_latency -from [get_clocks {clk_clk_b_i}] -to [get_pins {*_lmcdc_s1*/D}]",
+                "set_min_delay 0.000 -ignore_clock_latency -from [get_clocks {clk_clk_b_i}] -to [get_pins {*_lmcdc_s1*/D}]",
+            ],
+        )
+        self.assertEqual(
+            rv.template_commands(cdc_case(), "diamond"),
+            ['MAXDELAY FROM CELL "*_lmcdc_src*" TO CELL "*_lmcdc_s1*" 7.300000 ns MIN 0.000000 ns DATAPATH_ONLY;'],
+        )
+        # per source clock: min(T_src, shortest other period)
+        three = cdc_case(clocks={"a": 10.0, "b": 7.3, "c": 20.0})
+        values = [line.split()[1] for line in rv.template_commands(three, "libero") if line.startswith("set_max_delay")]
+        self.assertEqual(values, ["7.300", "7.300", "7.300"])
+        two = cdc_case(clocks={"a": 4.0, "c": 20.0})
+        self.assertEqual([line.split()[1] for line in rv.template_commands(two, "libero")], ["4.000", "0.000", "4.000", "0.000"])
+        reset = cdc_case(constraint_roles=["rst"])
+        self.assertEqual(rv.template_commands(reset, "diamond"), [])
+        self.assertEqual(rv.template_commands(reset, "libero"), ["set_false_path -to [get_pins {*_lmcdc_rst*/ALn}]"])
+        with self.assertRaisesRegex(ValueError, "at least two clocks"):
+            rv.template_commands(cdc_case(clocks={"a": 4.0}), "libero")
+
+    def test_malformed_templates_are_rejected(self) -> None:
+        for text, message in (
+            ("# lmcdc section: s1\nset_max_delay 1\n", "not closed"),
+            ("set_max_delay 1\n", "outside an lmcdc section"),
+            ("# lmcdc section end\n", "without a section"),
+            ("# lmcdc section: s1\n# lmcdc section end\n# lmcdc section: s1\n# lmcdc section end\n", "twice"),
+        ):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, message):
+                rv.template_sections(text)
+        mixed = "# lmcdc section: s1\nset_max_delay <max_delay_ns> -from [get_clocks {<src_clock>}]\nset_min_delay 0\n# lmcdc section end\n"
+        unfilled = "# lmcdc section: s1\nset_max_delay <max_delay_ns> -to <unknown>\n# lmcdc section end\n"
+        missing = "# lmcdc section: dst\nset_max_delay <max_delay_ns>\n# lmcdc section end\n"
+        for text, message in ((mixed, "mixes"), (unfilled, "placeholder"), (missing, "no lmcdc section s1")):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "lm_util_cdc.sdc"
+                path.write_text(text, encoding="utf-8")
+                with mock.patch.dict(rv.CONSTRAINT_FILES, {"libero": path}), self.assertRaisesRegex(ValueError, message):
+                    rv.template_commands(cdc_case(), "libero")
+
+    def test_constraint_file_options_are_validated(self) -> None:
+        base = {"name": "x", "entity": "e", "constraint_files": True, "constraint_roles": ["s1"]}
+        logs = {"vivado": ["set_false_path to=1"], "quartus": ["set_false_path to=1"]}
+        rv.validate_expectations("x", {**base, "constraint_log": logs})
+        rv.validate_expectations("x", {**base, "tools": ["libero", "diamond"]})
+        for options, message in (
+            ({**base, "constraint_roles": [], "constraint_log": logs}, "constraint_roles"),
+            ({**base, "constraint_roles": ["s2"], "constraint_log": logs}, "constraint_roles"),
+            ({**base, "constraint_log": {"vivado": logs["vivado"]}}, "constraint_log.quartus"),
+            ({**base, "constraint_log": {**logs, "vivado": []}}, "constraint_log.vivado"),
+            ({"name": "x", "entity": "e", "constraint_roles": ["s1"]}, "go with constraint_files"),
+        ):
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, message):
+                rv.validate_expectations("x", options)
+
+    def test_check_names_and_exception_counts(self) -> None:
+        case = cdc_case()
+        vivado = rv.expected_check_names(case, "vivado")
+        for name in ("constraint:lm_util_cdc:file:applied", "constraint:lm_util_cdc:file:log", "constraints:listed", "constraints:bus_skew_reported"):
+            self.assertIn(name, vivado)
+        self.assertNotIn("constraint:lm_util_cdc:file:objects", vivado)
+        self.assertIn("constraints:max_skew_reported", rv.expected_check_names(case, "quartus"))
+        self.assertIn("constraint:lm_util_cdc:4:objects", rv.expected_check_names(case, "libero"))
+        self.assertIn("constraint:lm_util_cdc:1:scored", rv.expected_check_names(case, "diamond"))
+        # the exceptions of the procedural files come from their log
+        self.assertEqual([rv.expected_exceptions(case, tool) for tool in ("vivado", "quartus", "libero")], [1, 2, 4])
+        # TRACE path checks belong to Diamond only
+        timed = cdc_case(timing_timed=[{"label": "p", "from": "a", "to": "b"}])
+        self.assertFalse([name for name in rv.expected_check_names(timed, "quartus") if name.startswith("timing:")])
+        self.assertIn("timing:timed:p", rv.expected_check_names(timed, "diamond"))
+
+    def test_generated_scripts_read_the_files(self) -> None:
+        case = cdc_case()
+        vivado = "\n".join(rv.vivado_checks(case))
+        self.assertIn("lm_check_file {lm_util_cdc:file} {source ", vivado)
+        self.assertIn("{set_bus_skew 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4}", vivado)
+        with tempfile.TemporaryDirectory() as tmp:
+            sdc = Path(tmp) / "case.sdc"
+            rv.write_quartus_sdc(sdc, case)
+            # the procedural file is a separate SDC_FILE, not part of the case SDC
+            self.assertNotIn("lm_util_cdc", sdc.read_text(encoding="utf-8"))
+            script = Path(tmp) / "run_quartus.tcl"
+            rv.write_quartus_script(script, target("quartus", family="Cyclone V", device="5CSEMA5F31C6"), case, "top", [])
+            lines = script.read_text(encoding="utf-8").splitlines()
+            sdc_files = [line for line in lines if "SDC_FILE" in line]
+            self.assertEqual(len(sdc_files), 2)
+            self.assertIn("constraints/quartus/lm_util_cdc.sdc", sdc_files[1])
+            sta = (Path(tmp) / "run_quartus_sta.tcl").read_text(encoding="utf-8")
+            self.assertIn("::lm_synth::check_file {lm_util_cdc:file} {read_sdc ", sta)
+            self.assertIn("report_max_skew", sta)

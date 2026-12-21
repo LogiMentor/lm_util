@@ -164,6 +164,20 @@ class SynthCase:
         return list(self.options.get("constraints", []))
 
     @property
+    def constraint_files(self) -> bool:
+        """Load the LogiMentor CDC constraint file of each vendor (constraints/<vendor>/)."""
+        return bool(self.options.get("constraint_files", False))
+
+    @property
+    def constraint_roles(self) -> list[str]:
+        """Sections of the Libero and Diamond templates that the case keeps."""
+        return list(self.options.get("constraint_roles", []))
+
+    def constraint_log(self, tool: str) -> list[str]:
+        """The exact constraints that the procedural Vivado or Quartus file must apply (::lmcdc::log)."""
+        return [str(item) for item in dict(self.options.get("constraint_log", {})).get(tool, [])]
+
+    @property
     def registers(self) -> int | None:
         value = self.options.get("registers")
         return None if value is None else int(value)
@@ -179,6 +193,7 @@ class SynthCase:
             bool(self.chains)
             or self.no_shift_register
             or bool(self.constraint_sources)
+            or self.constraint_files
             or self.registers is not None
             or bool(self.no_warnings)
             or bool(self.timing_paths)
@@ -292,6 +307,26 @@ def validate_expectations(name: str, options: dict[str, Any]) -> None:
             )
         if corrupt is not None or options.get("expect_failed_checks"):
             raise ValueError(f"Case {name}: expect_tool_errors excludes test_corrupt and expect_failed_checks")
+    if options.get("constraint_files"):
+        roles = options.get("constraint_roles")
+        if not isinstance(roles, list) or not roles or not set(roles) <= set(CONSTRAINT_ROLES):
+            raise ValueError(
+                f"Case {name}: constraint_files needs constraint_roles, the template sections it keeps "
+                f"({', '.join(CONSTRAINT_ROLES)})"
+            )
+        logs = options.get("constraint_log")
+        tools = options.get("tools") or list(TOOL_KINDS)
+        for tool in ("vivado", "quartus"):
+            if tool not in tools:
+                continue
+            entries = logs.get(tool) if isinstance(logs, dict) else None
+            if not isinstance(entries, list) or not entries or not all(isinstance(item, str) for item in entries):
+                raise ValueError(
+                    f"Case {name}: constraint_files needs constraint_log.{tool}, the exact list of constraints "
+                    "that the procedural file applies"
+                )
+    elif "constraint_roles" in options or "constraint_log" in options:
+        raise ValueError(f"Case {name}: constraint_roles and constraint_log go with constraint_files = true")
     for spec in options.get("timing_untimed", []):
         reason = spec.get("because")
         if reason not in UNTIMED_REASONS:
@@ -612,11 +647,97 @@ def tcl_collections(command: str) -> list[str]:
     return found
 
 
+# The LogiMentor CDC constraint file of each vendor. The Vivado and Quartus
+# files are procedural (they find the clocks of every crossing); the Libero
+# and Diamond files are templates with one section per register role.
+CONSTRAINT_FILES = {
+    "vivado": Path("constraints/vivado/lm_util_cdc.tcl"),
+    "quartus": Path("constraints/quartus/lm_util_cdc.sdc"),
+    "libero": Path("constraints/libero/lm_util_cdc.sdc"),
+    "diamond": Path("constraints/diamond/lm_util_cdc.lpf"),
+}
+CONSTRAINT_ROLES = ("s1", "dst", "rst")
+CONSTRAINT_FILE_LABEL = "lm_util_cdc:file"
+TEMPLATE_SECTION = re.compile(r"^#\s*lmcdc section:\s*(\w+)\s*$")
+TEMPLATE_SECTION_END = re.compile(r"^#\s*lmcdc section end\s*$")
+
+
+def template_sections(text: str) -> dict[str, list[str]]:
+    """Commands of each '# lmcdc section: <role>' of a template (comments and blank lines dropped)."""
+    sections: dict[str, list[str]] = {}
+    current: str | None = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        start = TEMPLATE_SECTION.match(stripped)
+        if start:
+            if current is not None:
+                raise ValueError(f"lmcdc section {current} is not closed before section {start.group(1)}")
+            current = start.group(1)
+            if current in sections:
+                raise ValueError(f"lmcdc section {current} appears twice")
+            sections[current] = []
+        elif TEMPLATE_SECTION_END.match(stripped):
+            if current is None:
+                raise ValueError("'# lmcdc section end' without a section")
+            current = None
+        elif current is not None and stripped and not stripped.startswith("#"):
+            sections[current].append(stripped)
+        elif current is None and stripped and not stripped.startswith("#"):
+            raise ValueError(f"command outside an lmcdc section: {stripped}")
+    if current is not None:
+        raise ValueError(f"lmcdc section {current} is not closed")
+    return sections
+
+
+def template_commands(case: SynthCase, tool: str) -> list[str]:
+    """The Libero or Diamond template filled in for the clocks of a case, as a consumer would.
+
+    The sections of constraint_roles are kept, in template order. A section
+    whose lines name <src_clock> is repeated for every case clock, with
+    <max_delay_ns> = min(T_src, shortest other period); in any other
+    section <max_delay_ns> is the shortest min(T_src, T_dst) of the case
+    clocks.
+    """
+    path = rel_to_repo(CONSTRAINT_FILES[tool])
+    sections = template_sections(path.read_text(encoding="utf-8"))
+    missing = [role for role in case.constraint_roles if role not in sections]
+    if missing:
+        raise ValueError(f"Case {case.name}: {path.name} has no lmcdc section {', '.join(missing)}")
+    periods = {clock_name(port): float(period) for port, period in dict(case.options.get("clocks", {})).items()}
+    if len(periods) < 2:
+        raise ValueError(f"Case {case.name}: constraint_files needs at least two clocks")
+    unit = "{:.6f}" if tool == "diamond" else "{:.3f}"
+    commands: list[str] = []
+    for role in (role for role in sections if role in case.constraint_roles):
+        lines = sections[role]
+        per_clock = ["<src_clock>" in line for line in lines]
+        if any(per_clock) and not all(per_clock):
+            raise ValueError(f"{path.name}: section {role} mixes lines with and without <src_clock>")
+        if any(per_clock):
+            for name, period in periods.items():
+                value = min(period, min(other for key, other in periods.items() if key != name))
+                commands.extend(line.replace("<src_clock>", name).replace("<max_delay_ns>", unit.format(value)) for line in lines)
+        else:
+            commands.extend(line.replace("<max_delay_ns>", unit.format(min(periods.values()))) for line in lines)
+    for command in commands:
+        if re.search(r"<[a-z_]+>", command):
+            raise ValueError(f"Case {case.name}: {path.name} has a placeholder that the runner does not fill: {command}")
+    return commands
+
+
+def is_file_item(label: str) -> bool:
+    return label == CONSTRAINT_FILE_LABEL
+
+
 def case_constraints(case: SynthCase, tool: str) -> list[tuple[str, str, list[str]]]:
     """(label, command, collections) for every example the case loads.
 
     constraint_tools restricts the examples to some tool kinds (the sources
     publish no example for the others); every listed tool must have one.
+    With constraint_files, the Vivado and Quartus files are one item
+    (CONSTRAINT_FILE_LABEL, the command that reads the file, no
+    collections) and the Libero and Diamond templates contribute their
+    filled-in commands, labelled lm_util_cdc:<n>.
     """
     result: list[tuple[str, str, list[str]]] = []
     if tool not in case.options.get("constraint_tools", [tool]):
@@ -629,7 +750,29 @@ def case_constraints(case: SynthCase, tool: str) -> list[tuple[str, str, list[st
             raise ValueError(f"No {tool} constraint example found in {spec}")
         for index, command in enumerate(commands, start=1):
             result.append((f"{name}:{index}", command, tcl_collections(command)))
+    if case.constraint_files:
+        path = rel_to_repo(CONSTRAINT_FILES[tool]).resolve().as_posix()
+        if tool == "vivado":
+            result.append((CONSTRAINT_FILE_LABEL, f"source {path}", []))
+        elif tool == "quartus":
+            result.append((CONSTRAINT_FILE_LABEL, f"read_sdc {path}", []))
+        else:
+            for index, command in enumerate(template_commands(case, tool), start=1):
+                result.append((f"lm_util_cdc:{index}", command, tcl_collections(command)))
     return result
+
+
+def effective_commands(case: SynthCase, tool: str) -> list[str]:
+    """The constraint commands a case applies: the examples, and the log of a procedural file."""
+    commands: list[str] = []
+    for label, command, _ in case_constraints(case, tool):
+        commands.extend(case.constraint_log(tool) if is_file_item(label) else [command])
+    return commands
+
+
+def expected_exceptions(case: SynthCase, tool: str) -> int:
+    """Timing exceptions that report_exceptions (or the SmartTime lists) must show."""
+    return sum(1 for command in effective_commands(case, tool) if is_exception(command))
 
 
 def is_exception(command: str) -> bool:
@@ -661,9 +804,14 @@ def tcl_check_constraint(label: str, command: str, colls: list[str], proc: str =
     return f"{proc} {tcl(label)} {{{command}}} {{{' '.join('{' + c + '}' for c in colls)}}}"
 
 
+def tcl_check_file(label: str, command: str, expected: list[str], proc: str = "lm_check_file") -> str:
+    """Read a procedural constraint file and compare ::lmcdc::log with the expected entries."""
+    return f"{proc} {tcl(label)} {{{command}}} {tcl_list(expected)}"
+
+
 # Netlist checks run inside Vivado after synth_design. A chain cell is a
-# primitive whose leaf name is <signal>_reg, <signal>_reg[n] or, once packed
-# into a shift register, <signal>_reg[n]_srl<k>; registers in a generate
+# primitive whose leaf name is <signal>_reg, <signal>_reg[n], <signal>_reg[i][j]
+# or, once packed into a shift register, <signal>_reg[n]_srl<k>; registers in a generate
 # block carry a "<label>[i]." prefix in the same leaf name.
 # A check that passes when something is absent (no SRL cell, no ignored
 # exception) needs an open, non-empty netlist and a recognized report;
@@ -721,6 +869,12 @@ proc lm_check_constraint {label cmd colls} {
   set failed [catch {uplevel #0 $cmd} err]
   lm_check "constraint:$label:applied" [expr {!$failed}] [expr {$failed ? $err : {}}]
 }
+proc lm_check_file {label cmd expected} {
+  set failed [catch {uplevel #0 $cmd} err]
+  lm_check "constraint:$label:applied" [expr {!$failed}] [expr {$failed ? $err : {}}]
+  set got [expr {[info exists ::lmcdc::log] ? [lsort $::lmcdc::log] : {}}]
+  lm_check "constraint:$label:log" [expr {!$failed && $got eq [lsort $expected]}] "entries=[join $got { | }]"
+}
 proc lm_rows {report} {
   set rows {}
   foreach line [split $report "\n"] {
@@ -739,15 +893,20 @@ def constraint_check_names(case: SynthCase, tool: str) -> list[str]:
         names = [f"constraint:{label}:applied" for label, _, _ in constraints]
         names += [f"constraint:{label}:scored" for label, command, _ in constraints if is_scored_preference(command)]
         return names + ["constraints:valid"]
-    names = [f"constraint:{label}:{item}" for label, _, _ in constraints for item in ("objects", "applied")]
+    names = [
+        f"constraint:{label}:{item}"
+        for label, _, _ in constraints
+        for item in (("applied", "log") if is_file_item(label) else ("objects", "applied"))
+    ]
     names.append("constraints:listed")
     if tool in {"vivado", "quartus"}:
         names += ["constraints:not_ignored", "constraints:not_overridden"]
     if tool == "quartus":
         names.append("constraints:valid")
-    if tool == "vivado" and any(command.startswith("set_bus_skew") for _, command, _ in constraints):
+    commands = effective_commands(case, tool)
+    if tool == "vivado" and any(command.startswith("set_bus_skew") for command in commands):
         names.append("constraints:bus_skew_reported")
-    if tool == "quartus" and any(command.startswith("set_max_skew") for _, command, _ in constraints):
+    if tool == "quartus" and any(command.startswith("set_max_skew") for command in commands):
         names.append("constraints:max_skew_reported")
     return names
 
@@ -773,8 +932,9 @@ def expected_check_names(case: SynthCase, tool: str) -> list[str]:
         names.append("registers")
     if case.no_warnings:
         names.append("no_warnings")
-    names += [f"timing:{kind}:{spec['label']}" for kind, spec in case.timing_paths]
     if tool == "diamond":
+        # TRACE path and preference checks: Diamond only
+        names += [f"timing:{kind}:{spec['label']}" for kind, spec in case.timing_paths]
         names += [f"preference:{spec['label']}" for spec in case.preference_checks]
     if tool == "vivado" and case.test_corrupt.get("report") in VIVADO_TCL_CORRUPTIONS:
         names.append("test_corrupt:original")
@@ -823,10 +983,15 @@ def vivado_checks(case: SynthCase) -> list[str]:
         )
     constraints = case_constraints(case, "vivado")
     if constraints:
-        expected = sum(1 for _, command, _ in constraints if is_exception(command))
-        bus_skew = any(command.startswith("set_bus_skew") for _, command, _ in constraints)
+        expected = expected_exceptions(case, "vivado")
+        bus_skew = any(command.startswith("set_bus_skew") for command in effective_commands(case, "vivado"))
         body = [*constraint_clocks(case)]
-        body.extend(tcl_check_constraint(label, command, colls) for label, command, colls in constraints)
+        body.extend(
+            tcl_check_file(label, command, case.constraint_log("vivado"))
+            if is_file_item(label)
+            else tcl_check_constraint(label, command, colls)
+            for label, command, colls in constraints
+        )
         body.extend(
             [
                 "set lm_exc [report_exceptions -return_string]",
@@ -1016,7 +1181,7 @@ def write_quartus_sdc(path: Path, case: SynthCase) -> None:
     lines = [
         "# SPDX-License-Identifier: Apache-2.0",
         *constraint_clocks(case),
-        *[command for _, command, _ in case_constraints(case, "quartus")],
+        *[command for label, command, _ in case_constraints(case, "quartus") if not is_file_item(label)],
     ]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -1056,6 +1221,10 @@ def write_quartus_script(path: Path, target: Target, case: SynthCase, top: str, 
         "set_global_assignment -name VHDL_INPUT_VERSION VHDL_2008",
         f"set_global_assignment -name SDC_FILE {tcl(sdc.resolve())}",
     ]
+    if case.constraint_files and case_constraints(case, "quartus"):
+        # the LogiMentor CDC file, read after the SDC that defines the clocks,
+        # as a consumer project includes it
+        lines.append(f"set_global_assignment -name SDC_FILE {tcl(rel_to_repo(CONSTRAINT_FILES['quartus']).resolve())}")
     lines.extend(f"set_global_assignment -name VHDL_FILE {tcl(src)} -library lm_util_lib" for src in sources)
     lines.append("execute_module -tool map")
     constraints = case_constraints(case, "quartus")
@@ -1090,7 +1259,10 @@ def write_quartus_script(path: Path, target: Target, case: SynthCase, top: str, 
             sta_lines.append("create_timing_netlist")
             sta_lines.extend(constraint_clocks(case))
             sta_lines.extend(
-                tcl_check_constraint(label, command, colls, "::lm_synth::check_constraint") for label, command, colls in constraints
+                tcl_check_file(label, command, case.constraint_log("quartus"), "::lm_synth::check_file")
+                if is_file_item(label)
+                else tcl_check_constraint(label, command, colls, "::lm_synth::check_constraint")
+                for label, command, colls in constraints
             )
             sta_lines.extend(
                 [
@@ -1099,7 +1271,7 @@ def write_quartus_script(path: Path, target: Target, case: SynthCase, top: str, 
                     "report_sdc -ignored -file reports/constraint_ignored.rpt",
                     *(
                         ["report_max_skew -file reports/constraint_max_skew.rpt -npaths 1000 -detail summary"]
-                        if any(command.startswith("set_max_skew") for _, command, _ in constraints)
+                        if any(command.startswith("set_max_skew") for command in effective_commands(case, "quartus"))
                         else []
                     ),
                     "delete_timing_netlist",
@@ -1133,6 +1305,12 @@ namespace eval ::lm_synth {
     check "constraint:$label:objects" [expr {[llength $empty] == 0}] "empty=[join $empty {; }]"
     set failed [catch {uplevel #0 $cmd} err]
     check "constraint:$label:applied" [expr {!$failed}] [expr {$failed ? $err : {}}]
+  }
+  proc check_file {label cmd expected} {
+    set failed [catch {uplevel #0 $cmd} err]
+    check "constraint:$label:applied" [expr {!$failed}] [expr {$failed ? $err : {}}]
+    set got [expr {[info exists ::lmcdc::log] ? [lsort $::lmcdc::log] : {}}]
+    check "constraint:$label:log" [expr {!$failed && $got eq [lsort $expected]}] "entries=[join $got { | }]"
   }
 }
 """
@@ -2198,7 +2376,7 @@ def smarttime_checks(case: SynthCase, script_dir: Path) -> list[str]:
     """SmartTime script: objects of every collection, listed exceptions, information reports."""
     reports = (script_dir / "reports").as_posix()
     constraints = case_constraints(case, "libero")
-    expected = sum(1 for _, command, _ in constraints if is_exception(command))
+    expected = expected_exceptions(case, "libero")
     lines = [
         "# SPDX-License-Identifier: Apache-2.0",
         f"set lm_fh [open {tcl(reports + '/lm_smarttime_checks.txt')} w]",
@@ -2809,7 +2987,7 @@ def quartus_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]
             lines.extend(line for line in tcl_checks.read_text(encoding="utf-8", errors="ignore").splitlines() if line.startswith("LM_CHECK"))
         else:
             check("constraints:applied", False, "LM_ERROR: Timing Analyzer check output is missing: lm_constraint_checks.txt")
-        expected = sum(1 for _, command, _ in constraints if is_exception(command))
+        expected = expected_exceptions(case, "quartus")
         exc_path = case_dir / "reports" / "constraint_exceptions.rpt"
         ign_path = case_dir / "reports" / "constraint_ignored.rpt"
         exc_error = exceptions_report_error(exc_path)
@@ -2836,7 +3014,7 @@ def quartus_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]
             not exc_error and bool(rows) and not overridden,
             exc_error or f"overridden={len(overridden)} rows={' | '.join(overridden)}",
         )
-        if any(command.startswith("set_max_skew") for _, command, _ in constraints):
+        if any(command.startswith("set_max_skew") for command in effective_commands(case, "quartus")):
             skew_path = case_dir / "reports" / "constraint_max_skew.rpt"
             skew_error = max_skew_report_error(skew_path)
             skew_text = "" if skew_error else skew_path.read_text(encoding="utf-8", errors="ignore")
