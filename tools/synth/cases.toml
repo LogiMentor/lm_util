@@ -1374,7 +1374,7 @@ expect_error = "LM_ERROR: Analysis & Synthesis report panel 'Registers Packed In
 name = "neg_report_statistics_untitled"
 entity = "lm_util_ccd_resync"
 category = "negative"
-description = "Two-stage synchronizer whose metastability report lost the title row of the chain Statistics panel."
+description = "Two-stage synchronizer whose metastability report lost the title row of the chain Statistics panel. The chain checks and the I/O register check, which counts the chain registers of that report, report the error."
 tags = ["negative"]
 tools = ["quartus"]
 generics = { g_meta_levels = 2 }
@@ -1385,7 +1385,7 @@ ports = [
 ]
 clocks = { clk_i = 10.0 }
 chains = [{ label = "din_meta", signals = ["s_din_meta"], registers = 2 }]
-test_corrupt = { report = "reports/metastability.rpt", mode = "untitled_panel", panel = "Statistics", invalidates = ["chain:din_meta:count", "chain:din_meta:synchronizer"] }
+test_corrupt = { report = "reports/metastability.rpt", mode = "untitled_panel", panel = "Statistics", invalidates = ["chain:din_meta:count", "chain:din_meta:synchronizer", "chains:no_io_register"] }
 expect_error = "LM_ERROR: metastability report chain 1 has no 'Statistics' panel"
 
 [[cases]]
@@ -1708,7 +1708,7 @@ expect_error = "LM_ERROR: TRACE report is truncated"
 name = "neg_report_libero_netlist_empty"
 entity = "lm_synth_cdc_fixture"
 category = "negative"
-description = "Constraint fixture whose Synplify netlist (Libero) is emptied before the checks."
+description = "Constraint fixture whose Synplify netlist (Libero) is emptied before the checks. The chain checks and the I/O register check, which counts the chain registers of the netlist, report the error."
 tags = ["negative"]
 tools = ["libero"]
 extra_files = ["tools/synth/fixtures/lm_synth_cdc_fixture.vhd"]
@@ -1723,7 +1723,7 @@ ports = [
 clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
 chains = [{ label = "bit", signals = ["s_bit_lmcdc_s1", "s_bit_lmcdc_sn"], registers = 2 }]
 constraints = ["tools/synth/fixtures/lm_synth_cdc_fixture.vhd"]
-test_corrupt = { report = "project/synthesis/lm_synth_top.vm", mode = "empty", invalidates = ["chain:bit:count", "chain:bit:cell_type"] }
+test_corrupt = { report = "project/synthesis/lm_synth_top.vm", mode = "empty", invalidates = ["chain:bit:count", "chain:bit:cell_type", "chains:no_io_register"] }
 expect_error = "LM_ERROR: Synplify netlist is empty"
 
 [[cases]]
