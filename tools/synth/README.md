@@ -240,18 +240,23 @@ constraints:
   check runs on placed cells.
 - Quartus: the `Input Pins` and `Output Pins` panels of the Fitter report
   must say `no` in every `Input Register`, `Output Register` and
-  `Output Enable Register` cell (detail `io_registers=<n> pins=<pins>`);
-  a value other than `yes`/`no` or a missing or cut panel is an
-  `LM_ERROR`.
+  `Output Enable Register` cell (detail
+  `registers=<n> io_registers=<n> pins=<pins>`, where `registers` counts
+  the chain registers of the metastability report); a value other than
+  `yes`/`no` or a missing or cut panel is an `LM_ERROR`.
 - Diamond: no chain register is an `IFS1*`/`OFS1*`/`IFD1*`/`OFD1*`
   primitive or lies in an I/O logic block (detail
   `registers=<n> io=<registers>`).
-- Libero: the flow also runs PLACEROUTE, and the compile resource report
-  must count no `I/O Register Flip-Flops` (detail `io_registers=<n>`; the
-  report gives a count only, so the whole design is checked).
+- Libero: the flow also runs PLACEROUTE, timing driven with the case
+  clocks and with I/O register combining on (`IOREG_COMBINING`, set after
+  synthesis; place and route combines registers into I/O registers only in
+  timing-driven mode). The resource table of the place-and-route log, which
+  must state `I/O Register Combining : ON`, must count no
+  `I/O Register Flip-Flops` (detail `registers=<n> io_registers=<n>`; the
+  table gives a count only, so the whole design is checked).
 
-With Vivado and Diamond a chain with no register found fails the check
-(`placed=0`, `registers=0`): there is nothing to check.
+On every tool a chain with no register found fails the check (`placed=0`,
+`registers=0`): there is nothing to check.
 
 Synplify warns (MT420, MT529) about clocks it has to infer, naming the
 source file; the runner gives it the case clocks (`create_clock` in a
@@ -503,19 +508,50 @@ constraints:
   `constraint:lm_util_cdc:file:applied` (it loads without a Tcl error)
   and `constraint:lm_util_cdc:file:log`: the list `::lmcdc::log` of the
   constraints it applied must equal `constraint_log.vivado` or
-  `constraint_log.quartus` of the case, entry by entry, so a missing,
-  duplicated or changed constraint or a wrong value fails. The
-  exceptions of the log count towards `constraints:listed`; Quartus reads
-  the file as an `SDC_FILE` after the project SDC.
+  `constraint_log.quartus` of the case, entry by entry. Each entry names
+  the register group (`group=`), the clock sets (`clk_m_a+clk_m_b` for a
+  multiplexed clock) and the bit counts (`from=`, `to=`), so the log is
+  the exact set of constrained endpoints: a missing, duplicated or
+  changed constraint, a wrong value or a wrong count fails. Input ports
+  (`input_port`) and same-clock pairs (`same_clock`) are logged without a
+  constraint. A case whose file must stop with an `lmcdc:` error declares
+  an empty log and the expected failure of `applied`
+  (`neg_cdc_clocks_unresolved`), or, on Quartus, where the error stops the
+  Fitter, the expected tool errors (`neg_cdc_clocks_unresolved_quartus`).
+  The exceptions of the log count towards `constraints:listed`; Quartus
+  reads the file as an `SDC_FILE` after the project SDC. With
+  `set_net_delay` in the log, `constraints:net_delay_met` reads
+  `report_net_delay` on the fitted design: exactly the logged bounds, one
+  row per logged endpoint, and no negative slack.
 - Libero and Diamond: the template is filled in as a consumer would. The
-  runner keeps the sections of the listed roles; a line with
-  `<src_clock>` is repeated for every case clock, with `<max_delay_ns>`
-  min(T_src, shortest other period), and `<max_delay_ns>` on the other
-  lines is the shortest period. The resulting commands are labelled
+  runner keeps the sections of the listed roles, and `<max_delay_ns>` is
+  the shortest case clock period. The resulting commands are labelled
   `lm_util_cdc:<n>` and checked like constraint examples (`objects`,
   `applied`, `listed`; `applied` and `scored` on Diamond). An unknown
-  placeholder, a section that mixes lines with and without `<src_clock>`
-  or a missing section is an error.
+  placeholder or a missing section is an error.
+- `constraints:endpoints` (Libero and Diamond, roles `s1` or `dst`): the
+  registers constrained by the template must be exactly
+  `constraint_endpoints.<key>` of the case (keys `libero`,
+  `diamond_synplify`, `diamond_lse`, or `diamond`). On Diamond, the
+  destinations listed under the template preferences, in the setup and in
+  the hold analysis, with as many listed paths as items scored. On Libero,
+  `list_paths` (CSV) between every ordered pair of case clocks
+  (`reports/smarttime_cdc_paths.txt`): every path into an `_lmcdc_`
+  register must start at the `CLK` pin of an `_lmcdc_src` register, with a
+  required time equal to the template value in the max analysis and equal
+  to the hold time (a 0 ns minimum delay) in the min analysis.
+- `constraints:unconstrained` (Libero): the `_lmcdc_` pins that the
+  place-and-route constraint coverage report lists as setup and as hold
+  unconstrained must be exactly `unconstrained_pins` of the case, such as
+  the first stage driven by an input pin, which gets no CDC delay
+  requirement (R154).
+
+`clock_lines.vivado` and `clock_lines.quartus` add clock commands after
+the case clocks, such as `create_generated_clock` for a clock divided or
+multiplexed in the fabric (`cdc_clocks`); such a case lists its tools.
+`clock_line_exceptions.<tool>` declares the exception rows these commands
+add to `constraints:listed` (Vivado lists a physically exclusive clock
+group as one row per direction).
 
 Cases can also restrict themselves to some tools with `tools`, and an
 observation case can list checks that must pass in `expect_passed_checks`
@@ -583,12 +619,20 @@ recovery paths stay timed; `cdc_reset` checks the same timed paths with
 unrelated clocks and a pad source, where TRACE times no assertion path.
 
 With the default GSR inference, Map can implement the clear of a reset
-synchronizer through the global set/reset network. TRACE then reports no
-transfer from the other clock, and the `BLOCK PATH FROM CELL` above scores
-0 items. The assertion stays asynchronous and the release still goes
-through the stages; the cases `cdc_reset` and
-`cdc_reset_related_block_from` turn GSR inference off
-(`diamond_strategy`) so that TRACE shows the paths they check.
+synchronizer, or its synchronized output, through the global set/reset
+network, which TRACE does not time. GSR inference off is therefore
+mandatory with `lm_util_cdc_reset` (`constraints/README.md`). Every Diamond
+case whose design contains a reset synchronizer (`lm_util_cdc_reset` or
+`_lmcdc_rst` stages in its files) checks `gsr:not_used` in the map report:
+`Number of GSRs: 0` and no GSR control signal (detail
+`gsrs=<n> inferred=<signal>`). `cdc_reset_fanout` (fixture
+`fixtures/lm_synth_cdc_reset_fanout.vhd`) drives the asynchronous reset of
+64 registers from `rst_n_o`: with GSR inference off the check passes and
+TRACE times the recovery paths from the last stage, in setup and hold. The
+observation case `cdc_reset_fanout_gsr_default` runs the same design with
+Diamond's defaults: Map makes the synchronized reset the GSR control
+signal and TRACE times no recovery path any more (its two expected
+failures). In `diamond_rst_default` Map takes the pin reset instead.
 
 ## Sensitive Cases
 

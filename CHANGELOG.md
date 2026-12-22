@@ -17,12 +17,19 @@
 - LogiMentor CDC constraint files under `constraints/` for Vivado (Tcl),
   Quartus (SDC), Libero (SDC template) and Diamond (LPF template). They
   select registers by the name tokens only, so they keep working after a
-  unit is copied and renamed, bound every crossing to min(T_src, T_dst)
+  unit is copied and renamed, bound every crossing to min(T) of its clocks
   instead of cutting it, bound the skew of multi-bit launch registers, and
   cut only the asynchronous clear pins of the reset synchronizer stages.
-  Diamond has no active reset preference: `BLOCK ASYNCPATHS` in the
-  project LPF is required, and a commented recipe covers related clocks.
-  See `constraints/README.md`.
+  The Vivado and Quartus files tell input pins from launch registers, take
+  every clock of a register into account (generated and multiplexed
+  clocks; the smallest period wins) and stop with an `lmcdc:` error that
+  names the registers when no clock reaches one; Quartus also bounds the
+  crossing nets with `set_net_delay -max`. The Libero template starts at
+  the clock pins of the launch registers, so a clock without a crossing
+  and a first stage driven by an input pin get no requirement. Diamond has
+  no active reset preference: `BLOCK ASYNCPATHS` in the project LPF is
+  required, a commented recipe covers related clocks, and GSR inference
+  must be off with `lm_util_cdc_reset`. See `constraints/README.md`.
 - Coding standard: clock-domain crossing rules R150 to R156 (name tokens,
   copy and rename, attribute set per role, constraint rules with the
   single reset exception, launch registers, stable token contract, one
@@ -113,17 +120,30 @@
   - new cases: a two-clock constraint fixture with examples for the four
     vendors, and Diamond cases that record how TRACE treats the asynchronous
     assertion of a reset synchronizer (see `tools/synth/README.md`);
-  - cases `cdc_bits`, `cdc_reset` and `cdc_reset_related_block_from` load
-    the LogiMentor CDC constraint files (`constraint_files`,
-    `constraint_roles`): the Vivado and Quartus files must apply exactly
-    the constraints of the case's `constraint_log`, and the Libero and
-    Diamond templates are filled in as a consumer would and checked like
-    the constraint examples;
+  - cases `cdc_bits`, `cdc_reset`, `cdc_clocks` (generated and
+    multiplexed clocks), `cdc_collision` (a wrapper whose instance labels
+    contain reserved tokens), `cdc_reset_fanout` and
+    `cdc_reset_related_block_from` load the LogiMentor CDC constraint files
+    (`constraint_files`, `constraint_roles`): the Vivado and Quartus files
+    must apply exactly the constraints of the case's `constraint_log`,
+    group by group with the bit counts, and Quartus must meet every
+    `set_net_delay` bound on the fitted design; the Libero and Diamond
+    templates are filled in as a consumer would, checked like the
+    constraint examples, and must constrain exactly the declared endpoint
+    registers (`constraint_endpoints`) in both analyses of TRACE and
+    SmartTime; the Libero coverage report must list exactly the declared
+    pin-driven stages as unconstrained (`unconstrained_pins`);
+    `neg_cdc_clocks_unresolved` checks the `lmcdc:` error of both files;
+  - Diamond cases with a reset synchronizer check that Map uses no GSR
+    (`gsr:not_used`); `cdc_reset_fanout_gsr_default` records that with
+    Diamond's defaults Map moves the synchronized reset onto GSR and TRACE
+    no longer times its recovery paths;
   - every case with synchronizer chains checks that no stage sits in an
-    I/O register (`chains:no_io_register`): Vivado after placement,
-    Quartus in the Fitter pin panels, Diamond in the mapped netlist,
-    Libero in the compile resource report after place and route. The
-    deprecated `lm_util_ccd_resync`, `lm_util_ccd_sync_bus` and
+    I/O register (`chains:no_io_register`), and fails when it finds no
+    chain register to check: Vivado after placement, Quartus in the Fitter
+    pin panels, Diamond in the mapped netlist, Libero in the resource
+    table of timing-driven place and route with I/O register combining on.
+    The deprecated `lm_util_ccd_resync`, `lm_util_ccd_sync_bus` and
     `lm_util_async_reset` fail it with Synplify Pro for Lattice, as
     recorded in their cases.
 - Simulation (`sim/scripts/run.py`), the elaboration checks

@@ -116,7 +116,9 @@ Each bit of `src_data_i` crosses into the `clk_dst_i` domain through
 - Every bit must come directly from a launch register of the source domain
   that the consumer names `s_<name>_lmcdc_src` and gives the `_lmcdc_src`
   attributes (rule R154), or, for an asynchronous signal from outside the
-  FPGA, directly from an input pin.
+  FPGA, directly from an input pin; a pin-driven bit gets no delay
+  requirement. A design whose bits all come from input pins deletes the
+  `s1` section of the Libero template.
 - Constraint sections: `s1`.
 
 ### `lm_util_cdc_reset`
@@ -136,6 +138,10 @@ domain.
   false path to the asynchronous clear pins of the stages. Diamond needs no
   preference when the project LPF contains `BLOCK ASYNCPATHS`; see
   `constraints/README.md` for related clocks.
+- Lattice Diamond: GSR inference must be off (`map_infer_gsr = False`,
+  `lse_force_gsr = No`, `syn_force_gsr = False`). With the default
+  settings Map can move `arst_i` or `rst_n_o` onto the global set/reset
+  network, which TRACE does not time.
 
 ## Verification
 
