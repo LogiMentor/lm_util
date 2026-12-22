@@ -320,13 +320,30 @@ def validate_expectations(name: str, options: dict[str, Any]) -> None:
             if tool not in tools:
                 continue
             entries = logs.get(tool) if isinstance(logs, dict) else None
-            if not isinstance(entries, list) or not entries or not all(isinstance(item, str) for item in entries):
+            # an empty log only where the case expects the file to stop with an error
+            stops = bool(options.get("expect_tool_errors")) or f"constraint:{CONSTRAINT_FILE_LABEL}:applied" in dict(
+                options.get("expect_failed_checks", {}).get(tool, {})
+            )
+            if not isinstance(entries, list) or (not entries and not stops) or not all(isinstance(item, str) for item in entries):
                 raise ValueError(
                     f"Case {name}: constraint_files needs constraint_log.{tool}, the exact list of constraints "
                     "that the procedural file applies"
                 )
     elif "constraint_roles" in options or "constraint_log" in options:
         raise ValueError(f"Case {name}: constraint_roles and constraint_log go with constraint_files = true")
+    clock_lines = options.get("clock_lines", {})
+    if not isinstance(clock_lines, dict) or any(
+        tool not in ("vivado", "quartus") or not isinstance(lines, list) or not all(isinstance(line, str) for line in lines)
+        for tool, lines in clock_lines.items()
+    ):
+        raise ValueError(f"Case {name}: clock_lines is a table of vivado and quartus command lists")
+    if clock_lines and (not options.get("tools") or set(options["tools"]) - set(clock_lines)):
+        raise ValueError(f"Case {name}: clock_lines needs tools = {sorted(clock_lines)}: the other tools would miss the clocks")
+    extra_rows = options.get("clock_line_exceptions", {})
+    if not isinstance(extra_rows, dict) or any(
+        tool not in clock_lines or not isinstance(rows, int) or isinstance(rows, bool) or rows < 1 for tool, rows in extra_rows.items()
+    ):
+        raise ValueError(f"Case {name}: clock_line_exceptions maps a tool of clock_lines to the exception rows its clock commands add")
     for spec in options.get("timing_untimed", []):
         reason = spec.get("because")
         if reason not in UNTIMED_REASONS:
@@ -771,8 +788,14 @@ def effective_commands(case: SynthCase, tool: str) -> list[str]:
 
 
 def expected_exceptions(case: SynthCase, tool: str) -> int:
-    """Timing exceptions that report_exceptions (or the SmartTime lists) must show."""
-    return sum(1 for command in effective_commands(case, tool) if is_exception(command))
+    """Timing exceptions that report_exceptions (or the SmartTime lists) must show.
+
+    clock_line_exceptions.<tool> adds the rows that the clock commands of
+    clock_lines produce (Vivado lists a physically exclusive clock group as
+    one row per direction).
+    """
+    rows = int(dict(case.options.get("clock_line_exceptions", {})).get(tool, 0))
+    return rows + sum(1 for command in effective_commands(case, tool) if is_exception(command))
 
 
 def is_exception(command: str) -> bool:
@@ -787,13 +810,19 @@ def clock_name(port: str) -> str:
     return "clk_" + re.sub(r"[^A-Za-z0-9]+", "_", port).strip("_")
 
 
-def constraint_clocks(case: SynthCase) -> list[str]:
-    """Clock definitions for the constraint check, optionally grouped."""
+def constraint_clocks(case: SynthCase, tool: str | None = None) -> list[str]:
+    """Clock definitions for the constraint check, optionally grouped.
+
+    clock_lines.<tool> adds clock commands of that tool after the port
+    clocks, such as a create_generated_clock on a register of the fixture.
+    """
     lines: list[str] = []
     names: list[str] = []
     for port, period in dict(case.options.get("clocks", {})).items():
         names.append(clock_name(port))
         lines.append(f"create_clock -name {clock_name(port)} -period {float(period):.3f} [get_ports {sdc_port(port)}]")
+    if tool is not None:
+        lines.extend(dict(case.options.get("clock_lines", {})).get(tool, []))
     if case.options.get("constraint_clock_groups", False) and len(names) > 1:
         groups = " ".join(f"-group [get_clocks {name}]" for name in names)
         lines.append(f"set_clock_groups -asynchronous {groups}")
@@ -908,6 +937,8 @@ def constraint_check_names(case: SynthCase, tool: str) -> list[str]:
         names.append("constraints:bus_skew_reported")
     if tool == "quartus" and any(command.startswith("set_max_skew") for command in commands):
         names.append("constraints:max_skew_reported")
+    if tool == "quartus" and any(command.startswith("set_net_delay") for command in commands):
+        names.append(NET_DELAY_CHECK)
     return names
 
 
@@ -993,7 +1024,7 @@ def vivado_checks(case: SynthCase) -> list[str]:
     if constraints:
         expected = expected_exceptions(case, "vivado")
         bus_skew = any(command.startswith("set_bus_skew") for command in effective_commands(case, "vivado"))
-        body = [*constraint_clocks(case)]
+        body = [*constraint_clocks(case, "vivado")]
         body.extend(
             tcl_check_file(label, command, case.constraint_log("vivado"))
             if is_file_item(label)
@@ -1216,7 +1247,7 @@ def write_quartus_sdc(path: Path, case: SynthCase) -> None:
     """
     lines = [
         "# SPDX-License-Identifier: Apache-2.0",
-        *constraint_clocks(case),
+        *constraint_clocks(case, "quartus"),
         *[command for label, command, _ in case_constraints(case, "quartus") if not is_file_item(label)],
     ]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1293,7 +1324,7 @@ def write_quartus_script(path: Path, target: Target, case: SynthCase, top: str, 
             # examples are evaluated on their own
             sta_lines.extend(QUARTUS_CONSTRAINT_PROCS.strip().splitlines())
             sta_lines.append("create_timing_netlist")
-            sta_lines.extend(constraint_clocks(case))
+            sta_lines.extend(constraint_clocks(case, "quartus"))
             sta_lines.extend(
                 tcl_check_file(label, command, case.constraint_log("quartus"), "::lm_synth::check_file")
                 if is_file_item(label)
@@ -1308,6 +1339,11 @@ def write_quartus_script(path: Path, target: Target, case: SynthCase, top: str, 
                     *(
                         ["report_max_skew -file reports/constraint_max_skew.rpt -npaths 1000 -detail summary"]
                         if any(command.startswith("set_max_skew") for command in effective_commands(case, "quartus"))
+                        else []
+                    ),
+                    *(
+                        [f"report_net_delay -panel_name {{{NET_DELAY_PANEL}}} -file {NET_DELAY_REPORT.as_posix()}"]
+                        if any(command.startswith("set_net_delay") for command in effective_commands(case, "quartus"))
                         else []
                     ),
                     "delete_timing_netlist",
@@ -2872,6 +2908,60 @@ def max_skew_report_error(path: Path) -> str:
     return error
 
 
+NET_DELAY_CHECK = "constraints:net_delay_met"
+NET_DELAY_PANEL = "Report Net Delay"
+NET_DELAY_REPORT = Path("reports") / "constraint_net_delay.rpt"
+NET_DELAY_COLUMNS = ["Name", "Slack", "Required", "Actual", "From", "To", "Type"]
+
+
+def net_delay_expected(commands: list[str]) -> tuple[list[str], int]:
+    """(bounds, nets) of the set_net_delay entries: one bound per entry, one net per endpoint (to=)."""
+    bounds: list[str] = []
+    nets = 0
+    for command in commands:
+        match = re.match(r"set_net_delay -max (\d+\.\d+) .* to=(\d+)(?: |$)", command)
+        if command.startswith("set_net_delay") and not match:
+            raise ValueError(f"set_net_delay entry without a bound and an endpoint count: {command}")
+        if match:
+            bounds.append(f"{float(match.group(1)):.3f}")
+            nets += int(match.group(2))
+    return sorted(bounds), nets
+
+
+def net_delay_check(path: Path, commands: list[str]) -> tuple[bool, str]:
+    """The net delay bounds on the fitted design: exactly the logged constraints and nets, none violated.
+
+    report_net_delay lists each set_net_delay constraint (Name set_net_delay,
+    its Required bound) followed by one '--' row per net. The check
+    requires the logged bounds, one net per logged endpoint and a slack of
+    at least 0 on every row.
+    """
+    bounds, nets = net_delay_expected(commands)
+    text, error = read_report(path, "net delay report")
+    if error:
+        return False, error
+    rows, error = rpt_table(text, NET_DELAY_PANEL, NET_DELAY_COLUMNS, "net delay report")
+    if rows is None:
+        return False, f"LM_ERROR: net delay report is not recognized: {path.name}"
+    if error:
+        return False, error
+    cells = [[cell.strip() for cell in row] for row in rows]
+    constraints = [row for row in cells if row[0] == "set_net_delay"]
+    net_rows = [row for row in cells if row[0] == "--"]
+    if len(constraints) + len(net_rows) != len(cells) or any(row[6] != "max" for row in cells):
+        return False, f"LM_ERROR: net delay report has rows other than max set_net_delay constraints and their nets: {path.name}"
+    try:
+        found = sorted(f"{float(row[2]):.3f}" for row in constraints)
+        negative = [row for row in cells if float(row[1]) < 0]
+    except ValueError:
+        return False, f"LM_ERROR: net delay report has a slack or bound that is not a number: {path.name}"
+    detail = (
+        f"bounds={','.join(found)} expected_bounds={','.join(bounds)} nets={len(net_rows)} expected_nets={nets} "
+        f"negative_slack={len(negative)}"
+    )
+    return found == bounds and len(net_rows) == nets and not negative, detail
+
+
 def quartus_exception_row(row: list[str]) -> str:
     """'<status>: <command> <from> -> <to>' of a Report Exceptions Summary row."""
     cells = [cell.strip() for cell in row]
@@ -3134,6 +3224,9 @@ def quartus_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]
                 not skew_error and bool(skew_rows),
                 skew_error or f"report={state} rows={len(skew_rows)}",
             )
+        net_commands = [command for command in effective_commands(case, "quartus") if command.startswith("set_net_delay")]
+        if net_commands:
+            check(NET_DELAY_CHECK, *net_delay_check(case_dir / NET_DELAY_REPORT, net_commands))
         ign_error = ignored_report_error(ign_path)
         ignored_rows = [] if ign_error else ignored_sdc_rows(ign_path.read_text(encoding="utf-8", errors="ignore"))
         check(

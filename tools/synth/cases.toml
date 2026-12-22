@@ -739,13 +739,89 @@ constraint_roles = ["s1"]
 
 [cases.constraint_log]
 vivado = [
-  "set_max_delay -datapath_only 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4",
-  "set_bus_skew 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4",
+  "input_port ->clk_clk_b_i from=1 to=1 group=inst_dut/inst_pad/gen_sync.s_data_lmcdc_s1",
+  "set_max_delay -datapath_only 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4 group=inst_dut/inst_bus/gen_sync.s_data_lmcdc_s1",
+  "set_bus_skew 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4 group=inst_dut/s_data_lmcdc_src",
 ]
 quartus = [
-  "set_max_delay 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4",
-  "set_min_delay 0.000 clk_clk_a_i->clk_clk_b_i from=4 to=4",
-  "set_max_skew 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4",
+  "input_port ->clk_clk_b_i from=1 to=1 group=lm_synth_cdc_bits:inst_dut|lm_util_cdc_bits:inst_pad|s_data_lmcdc_s1",
+  "set_max_delay 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4 group=lm_synth_cdc_bits:inst_dut|lm_util_cdc_bits:inst_bus|s_data_lmcdc_s1",
+  "set_min_delay 0.000 clk_clk_a_i->clk_clk_b_i from=4 to=4 group=lm_synth_cdc_bits:inst_dut|lm_util_cdc_bits:inst_bus|s_data_lmcdc_s1",
+  "set_net_delay -max 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4 group=lm_synth_cdc_bits:inst_dut|lm_util_cdc_bits:inst_bus|s_data_lmcdc_s1",
+  "set_max_skew 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4 group=lm_synth_cdc_bits:inst_dut|s_data_lmcdc_src",
+]
+
+[[cases]]
+name = "cdc_clocks"
+entity = "lm_synth_cdc_clocks"
+category = "cdc"
+description = "lm_util_cdc_bits between a generated clock (clk_a_i divided by two in the fabric, clk_c) and a multiplexed clock (clk_a_i or clk_b_i, clk_m), with the procedural constraint files of Vivado and Quartus."
+tags = ["cdc", "constraints", "cdc-bits"]
+tools = ["vivado", "quartus"]
+extra_files = ["tools/synth/fixtures/lm_synth_cdc_clocks.vhd"]
+ports = [
+  "clk_a_i : in std_logic",
+  "clk_b_i : in std_logic",
+  "sel_i : in std_logic",
+  "data_a_i : in std_logic_vector(3 downto 0)",
+  "data_m_i : in std_logic_vector(1 downto 0)",
+  "bit_c_i : in std_logic",
+  "bit_b_i : in std_logic",
+  "bit_i : in std_logic",
+  "am_o : out std_logic_vector(3 downto 0)",
+  "mc_o : out std_logic_vector(1 downto 0)",
+  "cb_o : out std_logic",
+  "bb_o : out std_logic",
+  "pad_o : out std_logic",
+]
+clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
+chains = [{ label = "data", signals = ["s_data_lmcdc_s1", "s_data_lmcdc_sn"], registers = 18 }]
+constraint_files = true
+constraint_roles = ["s1"]
+
+[cases.clock_lines]
+vivado = [
+  "create_generated_clock -name clk_c -source [get_ports clk_a_i] -divide_by 2 [get_pins -hier -filter {NAME =~ */s_div_reg/Q}]",
+  "create_generated_clock -name clk_m_a -source [get_ports clk_a_i] -divide_by 1 [get_pins -leaf -of_objects [get_nets -hier -filter {NAME =~ */s_clk_m}] -filter {DIRECTION == OUT}]",
+  "create_generated_clock -name clk_m_b -source [get_ports clk_b_i] -master_clock [get_clocks clk_clk_b_i] -divide_by 1 -add [get_pins -leaf -of_objects [get_nets -hier -filter {NAME =~ */s_clk_m}] -filter {DIRECTION == OUT}]",
+  "set_clock_groups -physically_exclusive -group [get_clocks clk_m_a] -group [get_clocks clk_m_b]",
+]
+quartus = [
+  "create_generated_clock -name clk_c -source [get_ports {clk_a_i}] -divide_by 2 [get_registers {*|s_div}]",
+  "create_generated_clock -name clk_m_a -source [get_ports {clk_a_i}] [get_pins {*|s_clk_m|combout}]",
+  "create_generated_clock -name clk_m_b -source [get_ports {clk_b_i}] -add [get_pins {*|s_clk_m|combout}]",
+  "set_clock_groups -physically_exclusive -group [get_clocks {clk_m_a}] -group [get_clocks {clk_m_b}]",
+]
+
+# Vivado lists the physically exclusive group of clk_m_a and clk_m_b as one
+# exception row per direction
+[cases.clock_line_exceptions]
+vivado = 2
+
+[cases.constraint_log]
+vivado = [
+  "input_port ->clk_c from=1 to=1 group=inst_dut/inst_pad/gen_sync.s_data_lmcdc_s1",
+  "same_clock clk_clk_b_i from=1 to=1 group=inst_dut/inst_bb/gen_sync.s_data_lmcdc_s1",
+  "set_max_delay -datapath_only 7.300 clk_c->clk_clk_b_i from=1 to=1 group=inst_dut/inst_cb/gen_sync.s_data_lmcdc_s1",
+  "set_max_delay -datapath_only 7.300 clk_clk_a_i->clk_m_a+clk_m_b from=4 to=4 group=inst_dut/inst_am/gen_sync.s_data_lmcdc_s1",
+  "set_max_delay -datapath_only 7.300 clk_m_a+clk_m_b->clk_c from=2 to=2 group=inst_dut/inst_mc/gen_sync.s_data_lmcdc_s1",
+  "set_bus_skew 7.300 clk_clk_a_i->clk_m_a+clk_m_b from=4 to=4 group=inst_dut/s_a_lmcdc_src",
+  "set_bus_skew 7.300 clk_m_a+clk_m_b->clk_c from=2 to=2 group=inst_dut/s_m_lmcdc_src",
+]
+quartus = [
+  "input_port ->clk_c from=1 to=1 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_pad|s_data_lmcdc_s1",
+  "same_clock clk_clk_b_i from=1 to=1 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_bb|s_data_lmcdc_s1",
+  "set_max_delay 7.300 clk_c->clk_clk_b_i from=1 to=1 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_cb|s_data_lmcdc_s1",
+  "set_max_delay 7.300 clk_clk_a_i->clk_m_a+clk_m_b from=4 to=4 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_am|s_data_lmcdc_s1",
+  "set_max_delay 7.300 clk_m_a+clk_m_b->clk_c from=2 to=2 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_mc|s_data_lmcdc_s1",
+  "set_min_delay 0.000 clk_c->clk_clk_b_i from=1 to=1 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_cb|s_data_lmcdc_s1",
+  "set_min_delay 0.000 clk_clk_a_i->clk_m_a+clk_m_b from=4 to=4 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_am|s_data_lmcdc_s1",
+  "set_min_delay 0.000 clk_m_a+clk_m_b->clk_c from=2 to=2 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_mc|s_data_lmcdc_s1",
+  "set_net_delay -max 7.300 clk_c->clk_clk_b_i from=1 to=1 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_cb|s_data_lmcdc_s1",
+  "set_net_delay -max 7.300 clk_clk_a_i->clk_m_a+clk_m_b from=4 to=4 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_am|s_data_lmcdc_s1",
+  "set_net_delay -max 7.300 clk_m_a+clk_m_b->clk_c from=2 to=2 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_mc|s_data_lmcdc_s1",
+  "set_max_skew 7.300 clk_clk_a_i->clk_m_a+clk_m_b from=4 to=4 group=lm_synth_cdc_clocks:inst_dut|s_a_lmcdc_src",
+  "set_max_skew 7.300 clk_m_a+clk_m_b->clk_c from=2 to=2 group=lm_synth_cdc_clocks:inst_dut|s_m_lmcdc_src",
 ]
 
 [[cases]]
@@ -835,6 +911,105 @@ preference_checks = [{ label = "block_from_source", preference = "BLOCK PATH FRO
 # the cause of every expected failure. Run with --ignore-expected-failures
 # to see them reported as failed.
 # ---------------------------------------------------------------------------
+
+[[cases]]
+name = "neg_cdc_clocks_unresolved"
+entity = "lm_synth_cdc_clocks"
+category = "negative"
+description = "cdc_clocks without the generated clock clk_c: no clock reaches the registers clocked by the divider (the source register of inst_cb and the first stages of inst_mc and inst_pad). The Vivado file stops with an explicit error that names them and applies nothing: constraint:lm_util_cdc:file:applied fails with that error and the log is empty. Only the two clock-group rows of clock_lines are listed."
+tags = ["negative"]
+tools = ["vivado"]
+extra_files = ["tools/synth/fixtures/lm_synth_cdc_clocks.vhd"]
+ports = [
+  "clk_a_i : in std_logic",
+  "clk_b_i : in std_logic",
+  "sel_i : in std_logic",
+  "data_a_i : in std_logic_vector(3 downto 0)",
+  "data_m_i : in std_logic_vector(1 downto 0)",
+  "bit_c_i : in std_logic",
+  "bit_b_i : in std_logic",
+  "bit_i : in std_logic",
+  "am_o : out std_logic_vector(3 downto 0)",
+  "mc_o : out std_logic_vector(1 downto 0)",
+  "cb_o : out std_logic",
+  "bb_o : out std_logic",
+  "pad_o : out std_logic",
+]
+clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
+chains = [{ label = "data", signals = ["s_data_lmcdc_s1", "s_data_lmcdc_sn"], registers = 18 }]
+constraint_files = true
+constraint_roles = ["s1"]
+
+[cases.clock_lines]
+vivado = [
+  "create_generated_clock -name clk_m_a -source [get_ports clk_a_i] -divide_by 1 [get_pins -leaf -of_objects [get_nets -hier -filter {NAME =~ */s_clk_m}] -filter {DIRECTION == OUT}]",
+  "create_generated_clock -name clk_m_b -source [get_ports clk_b_i] -master_clock [get_clocks clk_clk_b_i] -divide_by 1 -add [get_pins -leaf -of_objects [get_nets -hier -filter {NAME =~ */s_clk_m}] -filter {DIRECTION == OUT}]",
+  "set_clock_groups -physically_exclusive -group [get_clocks clk_m_a] -group [get_clocks clk_m_b]",
+]
+
+[cases.clock_line_exceptions]
+vivado = 2
+
+[cases.constraint_log]
+vivado = []
+
+[cases.expect_failed_checks.vivado]
+"constraint:lm_util_cdc:file:applied" = 'lmcdc: inst_dut/s_c_lmcdc_src_reg, launching into inst_dut/inst_cb/gen_sync\.s_data_lmcdc_s1: no clock reaches the register; inst_dut/inst_mc/gen_sync\.s_data_lmcdc_s1: no clock reaches the register; inst_dut/inst_pad/gen_sync\.s_data_lmcdc_s1: no clock reaches the register'
+"constraint:lm_util_cdc:file:log" = 'entries='
+
+[[cases]]
+name = "neg_cdc_clocks_unresolved_quartus"
+entity = "lm_synth_cdc_clocks"
+category = "negative"
+description = "neg_cdc_clocks_unresolved on Quartus. The project reads the procedural file as an SDC file, so its explicit error stops the Fitter (Error 332000 names the three registers no clock reaches; Error 11802 is how the Fitter stops on an SDC error) and quartus_sh exits with status 3. The other lines are the summary and resource lines of the failed Fitter and shell, and the critical warning about unassigned pins that every case without a pin assignment reports."
+tags = ["negative"]
+tools = ["quartus"]
+extra_files = ["tools/synth/fixtures/lm_synth_cdc_clocks.vhd"]
+ports = [
+  "clk_a_i : in std_logic",
+  "clk_b_i : in std_logic",
+  "sel_i : in std_logic",
+  "data_a_i : in std_logic_vector(3 downto 0)",
+  "data_m_i : in std_logic_vector(1 downto 0)",
+  "bit_c_i : in std_logic",
+  "bit_b_i : in std_logic",
+  "bit_i : in std_logic",
+  "am_o : out std_logic_vector(3 downto 0)",
+  "mc_o : out std_logic_vector(1 downto 0)",
+  "cb_o : out std_logic",
+  "bb_o : out std_logic",
+  "pad_o : out std_logic",
+]
+clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
+chains = [{ label = "data", signals = ["s_data_lmcdc_s1", "s_data_lmcdc_sn"], registers = 18 }]
+constraint_files = true
+constraint_roles = ["s1"]
+
+expect_tool_status = 3
+expect_tool_errors = [
+  'Critical Warning \(169085\): No exact pin location assignment\(s\) for 21 pins of 21 total pins\..*',
+  'Error \(332000\): lmcdc: lm_synth_cdc_clocks:inst_dut\|s_c_lmcdc_src, launching into lm_synth_cdc_clocks:inst_dut\|lm_util_cdc_bits:inst_cb\|s_data_lmcdc_s1: no clock reaches the register; lm_synth_cdc_clocks:inst_dut\|lm_util_cdc_bits:inst_mc\|s_data_lmcdc_s1: no clock reaches the register; lm_synth_cdc_clocks:inst_dut\|lm_util_cdc_bits:inst_pad\|s_data_lmcdc_s1: no clock reaches the register',
+  'Critical Warning \(332008\): Read_sdc failed due to errors in the SDC file',
+  "Error \\(11802\\): Can't fit design in device\\..*",
+  'Error: Quartus Prime Fitter was unsuccessful\. 2 errors, \d+ warnings',
+  'Error: Peak virtual memory: \d+ megabytes',
+  'Error: Processing ended: .*',
+  'Error: Elapsed time: [0-9:]+',
+  'Error: Total CPU time \(on all processors\): [0-9:]+',
+  'Error \(23031\): Evaluation of Tcl script \S+/run_quartus\.tcl unsuccessful',
+  'Error: Quartus Prime Shell was unsuccessful\. \d+ errors, \d+ warnings',
+  'ERROR: Error\(s\) found while running an executable\. See report file\(s\) for error message\(s\)\. Message log indicates which executable was run last\.',
+]
+
+[cases.clock_lines]
+quartus = [
+  "create_generated_clock -name clk_m_a -source [get_ports {clk_a_i}] [get_pins {*|s_clk_m|combout}]",
+  "create_generated_clock -name clk_m_b -source [get_ports {clk_b_i}] -add [get_pins {*|s_clk_m|combout}]",
+  "set_clock_groups -physically_exclusive -group [get_clocks {clk_m_a}] -group [get_clocks {clk_m_b}]",
+]
+
+[cases.constraint_log]
+quartus = []
 
 [[cases]]
 name = "neg_chain_no_attr"

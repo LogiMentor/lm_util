@@ -9,20 +9,28 @@
 # _lmcdc_ name tokens only, never by library, entity or instance names, and
 # computes every value from the clocks of each crossing:
 #
-#  - set_max_delay min(T_src, T_dst) and set_min_delay 0 from the registers
-#    of every other clock into each group of _lmcdc_s1 and _lmcdc_dst
-#    registers;
-#  - set_max_skew min(T_src, T_dst) from each multi-bit _lmcdc_src group to
-#    the _lmcdc_s1 and _lmcdc_dst registers it drives, per destination
-#    clock;
+#  - set_max_delay and set_min_delay 0 from the _lmcdc_src launch registers
+#    (or any other register of another clock) into each group of _lmcdc_s1
+#    and _lmcdc_dst registers, and set_net_delay -max on the same crossing
+#    nets: the routing delay itself is bounded, whatever the clock skew;
+#  - set_max_skew from each multi-bit _lmcdc_src group to the _lmcdc_s1 and
+#    _lmcdc_dst registers it drives, per destination clock set;
 #  - set_false_path to the clear and preset pins of the _lmcdc_rst stages
 #    (asynchronous assertion), never from their outputs.
 #
-# A group is the set of bits of one register signal of one instance. Input
-# pins have no clock: a first stage driven by a pin is not constrained. No
-# clock groups and no false path may cut a clock pair with _lmcdc_
-# crossings: Quartus then reports the delays "Fully overridden" and drops
-# the skew bound, without an error.
+# The bound is min(T) over every clock of the crossing: the clocks of a
+# register are found by walking its clock network back to the clock
+# targets, so a register reached by several clocks (a multiplexed clock)
+# counts with all of them, and the log names the set ("clk_a+clk_b"). A
+# group is the set of bits of one register signal of one instance. An
+# input pin driving a first stage is logged as "input_port" and gets no
+# delay requirement (R154); a pin driving an _lmcdc_dst or a register that
+# no clock reaches stops the file with an "lmcdc:" error that names the
+# registers, before any constraint is applied (the Fitter stops on it).
+# Registers of the same clock are logged as "same_clock" and left to the
+# clock constraint. No clock groups and no false path may cut a clock pair
+# with _lmcdc_ crossings: Quartus then reports the delays "Fully
+# overridden" and drops the skew bound, without an error.
 #
 # Include it after the SDC file that defines the clocks:
 #   set_global_assignment -name SDC_FILE lm_util_cdc.sdc
@@ -32,95 +40,216 @@
 namespace eval ::lmcdc {
   variable log {}
 
-  # the clock of a register: the clock whose target feeds its clock pin
-  proc clock_of {reg} {
-    set names {}
-    foreach_in_collection node [get_fanins -clock $reg] { lappend names [get_object_info -name $node] }
-    foreach_in_collection clock [all_clocks] {
-      foreach_in_collection target [get_clock_info -targets $clock] {
-        if {[lsearch -exact $names [get_object_info -name $target]] >= 0} { return [get_clock_info -name $clock] }
-      }
+  # the token registers of a role, selected by the leaf name only
+  # (<signal>[i][j] after the last "|"), so that a wrapper or instance
+  # whose name contains a token adds nothing (R150)
+  proc token_registers {role} {
+    set result {}
+    set re [format {(^|[|.])[A-Za-z0-9_]*_lmcdc_%s(\[[0-9]+\])*$} $role]
+    foreach_in_collection reg [get_registers -nowarn "*_lmcdc_${role}*"] {
+      set name [get_object_info -name $reg]
+      if {[regexp $re $name]} { lappend result $name }
     }
-    return ""
+    return $result
   }
 
   # register names grouped by signal: <hierarchy>|<signal>[i][j] -> <hierarchy>|<signal>
-  proc groups {pattern} {
+  proc groups {names} {
     set result [dict create]
-    foreach_in_collection reg [get_registers -nowarn $pattern] {
-      set name [get_object_info -name $reg]
+    foreach name $names {
       regsub {(\[[0-9]+\])+$} $name {} base
       dict lappend result $base $name
     }
     return $result
   }
 
-  proc bound {src dst} {
-    return [format %.3f [expr {min([get_clock_info -period $src], [get_clock_info -period $dst])}]]
+  # every clock that reaches the clock input of the registers (sorted
+  # names). The walk goes backwards through the clock network from each
+  # register clock input and stops at a node that is the target of a clock
+  # (a port, a register or a pin with create_clock or
+  # create_generated_clock: as in SDC, a clock defined on a node replaces
+  # the clocks that arrive there), at a register and at a port. A
+  # multiplexed clock gives several clocks; a register output without a
+  # clock definition gives none.
+  variable targets {}
+  variable memo {}
+  proc clock_targets {} {
+    variable targets
+    if {[dict size $targets] == 0} {
+      foreach_in_collection clock [all_clocks] {
+        foreach_in_collection target [get_clock_info -targets $clock] {
+          dict lappend targets [get_object_info -name $target] [get_clock_info -name $clock]
+        }
+      }
+    }
+    return $targets
+  }
+  proc node_clocks {node} {
+    variable memo
+    set name [get_object_info -name $node]
+    if {[dict exists $memo $name]} { return [dict get $memo $name] }
+    dict set memo $name {}
+    set targets [clock_targets]
+    set result {}
+    if {[dict exists $targets $name]} {
+      set result [dict get $targets $name]
+    } elseif {[get_object_info -type $node] ni {reg port}} {
+      foreach edge [concat [get_node_info -synch_edges $node] [get_node_info -clock_edges $node]] {
+        lappend result {*}[node_clocks [get_edge_info -src $edge]]
+      }
+    }
+    set result [lsort -unique $result]
+    dict set memo $name $result
+    return $result
+  }
+  proc clocks_of {names} {
+    set result {}
+    foreach name $names {
+      foreach_in_collection reg [get_registers $name] {
+        foreach edge [get_register_info -clock_edges $reg] {
+          lappend result {*}[node_clocks [get_edge_info -src $edge]]
+        }
+      }
+    }
+    return [lsort -unique $result]
   }
 
-  proc is_end {name} {
-    return [expr {[string match {*_lmcdc_s1*} $name] || [string match {*_lmcdc_dst*} $name]}]
+  # the most conservative bound: the shortest period of all the clocks
+  proc bound {clocks} {
+    set periods {}
+    foreach clock $clocks { lappend periods [get_clock_info -period [get_clocks $clock]] }
+    return [format %.3f [tcl::mathfunc::min {*}$periods]]
   }
 
+  # plan every command first and apply only when nothing is unresolved: a
+  # register without a clock, an _lmcdc_dst driven by a pin or a launch
+  # that is neither a register nor a pin stops the file with an error
   proc apply {} {
     variable log
+    variable targets
+    variable memo
     set log {}
+    set targets {}
+    set memo {}
+    set errors {}
+    set plan {}
+    set ends [concat [token_registers s1] [token_registers dst]]
+    set is_end [dict create]
+    foreach name $ends { dict set is_end $name 1 }
 
     # bounded delay into each group of first stages and capture registers,
-    # from the registers of every other clock
-    dict for {base regs} [dict merge [groups {*_lmcdc_s1*}] [groups {*_lmcdc_dst*}]] {
-      set dst [clock_of [get_registers [lindex $regs 0]]]
-      if {$dst eq ""} { error "lmcdc: $base has no clock" }
+    # from the launch registers of each set of other clocks
+    set end_groups [groups $ends]
+    foreach base [lsort [dict keys $end_groups]] {
+      set regs [dict get $end_groups $base]
+      set to [clocks_of $regs]
+      if {[llength $to] == 0} { lappend errors "$base: no clock reaches the register"; continue }
+      set ports 0
       set sources [dict create]
       foreach reg $regs {
         foreach_in_collection node [get_fanins -synch [get_registers $reg]] {
           set name [get_object_info -name $node]
-          set start [get_registers -nowarn $name]
-          if {[get_collection_size $start] == 0} { continue }
-          set src [clock_of $start]
-          if {$src ne "" && $src ne $dst} { dict set sources $src $name 1 }
+          if {[get_collection_size [get_registers -nowarn $name]] > 0} {
+            set from [clocks_of [list $name]]
+            if {[llength $from] == 0} { lappend errors "$name, launching into $base: no clock reaches the register"; continue }
+            dict set sources [join $from +] $name 1
+          } elseif {[get_collection_size [get_ports -nowarn $name]] > 0} {
+            incr ports
+          } else {
+            lappend errors "$name, launching into $base: neither a register nor a pin"
+          }
         }
       }
-      dict for {src starts} $sources {
-        set value [bound $src $dst]
-        set from [get_registers [dict keys $starts]]
-        set to [get_registers $regs]
-        set_max_delay -from $from -to $to $value
-        set_min_delay -from $from -to $to 0.000
-        lappend log "set_max_delay $value $src->$dst from=[dict size $starts] to=[llength $regs]"
-        lappend log "set_min_delay 0.000 $src->$dst from=[dict size $starts] to=[llength $regs]"
+      if {$ports > 0} {
+        if {[string match *_lmcdc_dst $base]} {
+          lappend errors "$base: an _lmcdc_dst register is driven by an input pin (R154)"
+        } else {
+          # an asynchronous input (R154): no clock, no delay requirement
+          lappend log "input_port ->[join $to +] from=$ports to=[llength $regs] group=$base"
+        }
+      }
+      foreach key [lsort [dict keys $sources]] {
+        set starts [dict keys [dict get $sources $key]]
+        set from [split $key +]
+        set counts "from=[llength $starts] to=[llength $regs] group=$base"
+        if {[llength $from] == 1 && $from eq $to} {
+          # not a crossing: the normal timing of the clock applies
+          lappend log "same_clock $key $counts"
+          continue
+        }
+        set value [bound [concat $from $to]]
+        set arrow "$key->[join $to +]"
+        lappend plan [list set_max_delay -from $starts -to $regs $value]
+        lappend plan [list set_min_delay -from $starts -to $regs 0.000]
+        # the routing delay alone, independent of the clock skew
+        lappend plan [list set_net_delay -max -from $starts -to $regs $value]
+        lappend log "set_max_delay $value $arrow $counts"
+        lappend log "set_min_delay 0.000 $arrow $counts"
+        lappend log "set_net_delay -max $value $arrow $counts"
       }
     }
 
-    # skew bound per multi-bit launch register group and destination clock
-    dict for {base regs} [groups {*_lmcdc_src*}] {
+    # skew bound per multi-bit launch register group and set of destination clocks
+    set src_groups [groups [token_registers src]]
+    foreach base [lsort [dict keys $src_groups]] {
+      set regs [dict get $src_groups $base]
       if {[llength $regs] < 2} { continue }
-      set src [clock_of [get_registers [lindex $regs 0]]]
+      set from [clocks_of $regs]
+      if {[llength $from] == 0} { lappend errors "$base: no clock reaches the register"; continue }
       set targets [dict create]
       foreach_in_collection node [get_fanouts [get_registers $regs]] {
         set name [get_object_info -name $node]
-        if {![is_end $name]} { continue }
-        set dst [clock_of [get_registers $name]]
-        if {$dst ne "" && $dst ne $src} { dict set targets $dst $name 1 }
+        if {![dict exists $is_end $name]} { continue }
+        dict set targets [join [clocks_of [list $name]] +] $name 1
       }
-      dict for {dst ends} $targets {
-        set value [bound $src $dst]
-        set_max_skew -from [get_registers $regs] -to [get_registers [dict keys $ends]] $value
-        lappend log "set_max_skew $value $src->$dst from=[llength $regs] to=[dict size $ends]"
+      foreach key [lsort [dict keys $targets]] {
+        set to [split $key +]
+        if {[llength $to] == 0} { continue }
+        if {[llength $from] == 1 && $from eq $to} { continue }
+        set ends [dict keys [dict get $targets $key]]
+        set value [bound [concat $from $to]]
+        lappend plan [list set_max_skew -from $regs -to $ends $value]
+        lappend log "set_max_skew $value [join $from +]->$key from=[llength $regs] to=[llength $ends] group=$base"
       }
     }
 
     # reset synchronizers: assertion only, to the asynchronous pins
-    foreach pin {clrn prn} {
-      set pins [get_pins -nowarn -compatibility_mode "*_lmcdc_rst*|$pin"]
-      if {[get_collection_size $pins] > 0} {
-        set_false_path -to $pins
-        lappend log "set_false_path to=[get_collection_size $pins]"
+    set rst_pins {}
+    foreach reg [token_registers rst] {
+      set pins {}
+      foreach pin {clrn prn} {
+        foreach_in_collection item [get_pins -nowarn -compatibility_mode "$reg|$pin"] { lappend pins [get_object_info -name $item] }
       }
+      if {[llength $pins] == 0} { lappend errors "$reg is an _lmcdc_rst register without an asynchronous clear or preset" }
+      lappend rst_pins {*}$pins
+    }
+    if {[llength $rst_pins] > 0} {
+      lappend plan [list set_false_path -to $rst_pins]
+      lappend log "set_false_path to=[llength $rst_pins]"
     }
 
+    if {[llength $errors] > 0} {
+      set log {}
+      error "lmcdc: [join $errors {; }]"
+    }
+    foreach command $plan { ::lmcdc::run {*}$command }
     foreach entry $log { post_message -type info "LMCDC: $entry" }
+  }
+
+  # a command with registers (and pins) given by name
+  proc run {command args} {
+    set result {}
+    set kind registers
+    foreach arg $args {
+      if {[string match -* $arg] || [llength $arg] == 1 && [string is double -strict $arg]} {
+        lappend result $arg
+      } elseif {$command eq "set_false_path"} {
+        lappend result [get_pins -compatibility_mode $arg]
+      } else {
+        lappend result [get_registers $arg]
+      }
+    }
+    $command {*}$result
   }
 }
 

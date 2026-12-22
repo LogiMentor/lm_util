@@ -1368,11 +1368,6 @@ class LockAndTerminationTest(unittest.TestCase):
             self.assertTrue(self.lock_free(tmp))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-
 def cdc_case(**options: object) -> rv.SynthCase:
     """A two-clock case that loads the CDC constraint files (clk_a_i 10 ns, clk_b_i 7.3 ns)."""
     base: dict[str, object] = {
@@ -1608,3 +1603,82 @@ class CdcCaseTest(unittest.TestCase):
             # no expected failure: the units must pass every check on every tool
             self.assertEqual(case.options.get("expect_failed_checks", {}), {}, name)
         self.assertEqual(rv.template_commands(CASES["cdc_reset"], "diamond"), [])
+
+
+
+DATA = Path(__file__).resolve().parent / "data"
+
+
+class QuartusNetDelayTest(unittest.TestCase):
+    """set_net_delay bounds on the fitted design (real report of cdc_clocks)."""
+
+    LOG = [
+        "set_net_delay -max 7.300 clk_c->clk_clk_b_i from=1 to=1 group=g1",
+        "set_net_delay -max 7.300 clk_clk_a_i->clk_m_a+clk_m_b from=4 to=4 group=g2",
+        "set_net_delay -max 7.300 clk_m_a+clk_m_b->clk_c from=2 to=2 group=g3",
+        "set_max_skew 7.300 clk_clk_a_i->clk_m_a+clk_m_b from=4 to=4 group=g4",
+    ]
+
+    def test_real_report_meets_every_bound(self) -> None:
+        ok, detail = rv.net_delay_check(DATA / "quartus" / "cdc_clocks_net_delay.rpt", self.LOG)
+        self.assertTrue(ok, detail)
+        self.assertEqual(detail, "bounds=7.300,7.300,7.300 expected_bounds=7.300,7.300,7.300 nets=7 expected_nets=7 negative_slack=0")
+
+    def test_violations_and_mismatches_fail(self) -> None:
+        text = (DATA / "quartus" / "cdc_clocks_net_delay.rpt").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "net.rpt"
+            path.write_text(text.replace("; 5.260 ; 7.300    ; 2.040  ;  --", "; -0.26 ; 7.300    ; 7.560  ;  --").replace(
+                ";  --           ; 5.260 ; 7.300    ; 2.040  ;", ";  --           ; -0.26 ; 7.300    ; 7.560  ;"), encoding="utf-8")
+            ok, detail = rv.net_delay_check(path, self.LOG)
+            self.assertFalse(ok)
+            self.assertIn("negative_slack=1", detail)
+            # one net more than the log declares
+            self.assertFalse(rv.net_delay_check(DATA / "quartus" / "cdc_clocks_net_delay.rpt", self.LOG[1:])[0])
+            path.write_text(text[: len(text) // 2], encoding="utf-8")
+            self.assertTrue(rv.net_delay_check(path, self.LOG)[1].startswith("LM_ERROR"))
+        with self.assertRaisesRegex(ValueError, "without a bound"):
+            rv.net_delay_expected(["set_net_delay -max x"])
+
+
+class ClockLinesTest(unittest.TestCase):
+    """Generated and multiplexed clocks of a case, and the exception rows they add."""
+
+    def test_clock_lines_follow_the_port_clocks(self) -> None:
+        case = CASES["cdc_clocks"]
+        vivado = rv.constraint_clocks(case, "vivado")
+        self.assertTrue(vivado[0].startswith("create_clock -name clk_clk_a_i"))
+        self.assertTrue(any("-name clk_c " in line for line in vivado))
+        self.assertFalse(any("-name clk_c " in line for line in rv.constraint_clocks(case)))
+        self.assertEqual(rv.expected_exceptions(case, "vivado"), 2 + 3)
+        self.assertEqual(rv.expected_exceptions(case, "quartus"), 6)
+
+    def test_clock_line_options_are_validated(self) -> None:
+        base = {"name": "x", "entity": "e", "tools": ["vivado"], "clock_lines": {"vivado": ["create_generated_clock"]}}
+        rv.validate_expectations("x", {**base, "clock_line_exceptions": {"vivado": 2}})
+        for options, message in (
+            ({**base, "tools": None}, "needs tools"),
+            ({**base, "tools": ["vivado", "libero"]}, "needs tools"),
+            ({**base, "clock_lines": {"libero": ["x"]}, "tools": ["libero"]}, "table of vivado and quartus"),
+            ({**base, "clock_line_exceptions": {"quartus": 2}}, "clock_line_exceptions"),
+            ({**base, "clock_line_exceptions": {"vivado": 0}}, "clock_line_exceptions"),
+        ):
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, message):
+                rv.validate_expectations("x", {key: value for key, value in options.items() if value is not None})
+
+    def test_unresolved_clock_cases(self) -> None:
+        vivado = CASES["neg_cdc_clocks_unresolved"]
+        self.assertEqual(vivado.constraint_log("vivado"), [])
+        self.assertIn("no clock reaches the register", vivado.expected_failures(["vivado"])["constraint:lm_util_cdc:file:applied"])
+        quartus = CASES["neg_cdc_clocks_unresolved_quartus"]
+        self.assertEqual(quartus.expected_tool_status, 3)
+        self.assertTrue(any("no clock reaches the register" in line for line in quartus.expected_tool_errors))
+        # an empty log needs a declared stop of the file
+        with self.assertRaisesRegex(ValueError, "constraint_log.vivado"):
+            rv.validate_expectations(
+                "x", {"name": "x", "entity": "e", "tools": ["vivado"], "constraint_files": True, "constraint_roles": ["s1"], "constraint_log": {"vivado": []}}
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
