@@ -736,6 +736,13 @@ chains = [{ label = "data", signals = ["s_data_lmcdc_s1", "s_data_lmcdc_sn"], re
 lpf_lines = ["BLOCK RESETPATHS;", "BLOCK ASYNCPATHS;"]
 constraint_files = true
 constraint_roles = ["s1"]
+# the pin-driven stage of inst_pad has no launch register: no CDC window
+unconstrained_pins = ["inst_dut/inst_pad/s_data_lmcdc_s1[0]:D"]
+
+[cases.constraint_endpoints]
+libero = ["inst_dut/inst_bus/s_data_lmcdc_s1[0]", "inst_dut/inst_bus/s_data_lmcdc_s1[1]", "inst_dut/inst_bus/s_data_lmcdc_s1[2]", "inst_dut/inst_bus/s_data_lmcdc_s1[3]"]
+diamond_synplify = ["inst_dut/inst_bus/s_data_lmcdc_s1[0]", "inst_dut/inst_bus/s_data_lmcdc_s1[1]", "inst_dut/inst_bus/s_data_lmcdc_s1[2]", "inst_dut/inst_bus/s_data_lmcdc_s1[3]"]
+diamond_lse = ["inst_dut/inst_bus/s_data_lmcdc_s1_i0", "inst_dut/inst_bus/s_data_lmcdc_s1_i1", "inst_dut/inst_bus/s_data_lmcdc_s1_i2", "inst_dut/inst_bus/s_data_lmcdc_s1_i3"]
 
 [cases.constraint_log]
 vivado = [

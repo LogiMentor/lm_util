@@ -177,6 +177,20 @@ class SynthCase:
         """The exact constraints that the procedural Vivado or Quartus file must apply (::lmcdc::log)."""
         return [str(item) for item in dict(self.options.get("constraint_log", {})).get(tool, [])]
 
+    def constraint_endpoints(self, keys: list[str]) -> list[str]:
+        """The exact set of registers that the s1 and dst sections of the Libero or Diamond template constrain."""
+        return [str(item) for item in expectation(self.options.get("constraint_endpoints", {}), keys, [])]
+
+    @property
+    def window_roles(self) -> bool:
+        """The case keeps a template section with a [0, max_delay] window (s1 or dst)."""
+        return self.constraint_files and bool(set(self.constraint_roles) & {"s1", "dst"})
+
+    @property
+    def unconstrained_pins(self) -> list[str]:
+        """The exact set of _lmcdc_ pins that the Libero place-and-route coverage report lists as unconstrained."""
+        return [str(item) for item in self.options.get("unconstrained_pins", [])]
+
     @property
     def registers(self) -> int | None:
         value = self.options.get("registers")
@@ -244,6 +258,9 @@ class SynthCase:
 
 
 EXPECTATION_KEYS = ("vivado", "quartus", "diamond", "diamond_synplify", "diamond_lse", "libero")
+ENDPOINT_KEYS = ("diamond", "diamond_synplify", "diamond_lse", "libero")
+ENDPOINT_CHECK = "constraints:endpoints"
+UNCONSTRAINED_CHECK = "constraints:unconstrained"
 
 
 def expectation(table: dict[str, Any], keys: list[str], default: Any) -> Any:
@@ -329,8 +346,32 @@ def validate_expectations(name: str, options: dict[str, Any]) -> None:
                     f"Case {name}: constraint_files needs constraint_log.{tool}, the exact list of constraints "
                     "that the procedural file applies"
                 )
-    elif "constraint_roles" in options or "constraint_log" in options:
-        raise ValueError(f"Case {name}: constraint_roles and constraint_log go with constraint_files = true")
+        windows = set(roles) & {"s1", "dst"}
+        endpoints = options.get("constraint_endpoints", {})
+        if not isinstance(endpoints, dict) or any(
+            key not in ENDPOINT_KEYS or not isinstance(value, list) or not value or not all(isinstance(item, str) for item in value)
+            for key, value in endpoints.items()
+        ):
+            raise ValueError(f"Case {name}: constraint_endpoints is a table of non-empty register lists keyed by {', '.join(ENDPOINT_KEYS)}")
+        needed = {
+            "libero": ["libero"],
+            "diamond": ["diamond"] if "diamond" in endpoints else ["diamond_synplify", "diamond_lse"],
+        }
+        for tool, keys in needed.items():
+            if windows and tool in tools and any(key not in endpoints for key in keys):
+                raise ValueError(
+                    f"Case {name}: constraint_roles {sorted(windows)} needs constraint_endpoints.{' and .'.join(keys)}, "
+                    "the exact set of registers that the template constrains"
+                )
+        if endpoints and not windows:
+            raise ValueError(f"Case {name}: constraint_endpoints goes with the s1 or dst section")
+        pins = options.get("unconstrained_pins", [])
+        if not isinstance(pins, list) or not all(isinstance(item, str) and "_lmcdc_" in item for item in pins):
+            raise ValueError(f"Case {name}: unconstrained_pins is a list of _lmcdc_ pins")
+    elif any(key in options for key in ("constraint_roles", "constraint_log", "constraint_endpoints", "unconstrained_pins")):
+        raise ValueError(
+            f"Case {name}: constraint_roles, constraint_log, constraint_endpoints and unconstrained_pins go with constraint_files = true"
+        )
     clock_lines = options.get("clock_lines", {})
     if not isinstance(clock_lines, dict) or any(
         tool not in ("vivado", "quartus") or not isinstance(lines, list) or not all(isinstance(line, str) for line in lines)
@@ -706,36 +747,31 @@ def template_sections(text: str) -> dict[str, list[str]]:
     return sections
 
 
+def template_bound(case: SynthCase) -> float:
+    """<max_delay_ns> of the Libero and Diamond templates for a case: the shortest case clock period."""
+    periods = [float(period) for period in dict(case.options.get("clocks", {})).values()]
+    if len(periods) < 2:
+        raise ValueError(f"Case {case.name}: constraint_files needs at least two clocks")
+    return min(periods)
+
+
 def template_commands(case: SynthCase, tool: str) -> list[str]:
     """The Libero or Diamond template filled in for the clocks of a case, as a consumer would.
 
-    The sections of constraint_roles are kept, in template order. A section
-    whose lines name <src_clock> is repeated for every case clock, with
-    <max_delay_ns> = min(T_src, shortest other period); in any other
-    section <max_delay_ns> is the shortest min(T_src, T_dst) of the case
-    clocks.
+    The sections of constraint_roles are kept, in template order, and
+    <max_delay_ns> is the shortest min(T_src, T_dst) of the case clocks
+    (template_bound).
     """
     path = rel_to_repo(CONSTRAINT_FILES[tool])
     sections = template_sections(path.read_text(encoding="utf-8"))
     missing = [role for role in case.constraint_roles if role not in sections]
     if missing:
         raise ValueError(f"Case {case.name}: {path.name} has no lmcdc section {', '.join(missing)}")
-    periods = {clock_name(port): float(period) for port, period in dict(case.options.get("clocks", {})).items()}
-    if len(periods) < 2:
-        raise ValueError(f"Case {case.name}: constraint_files needs at least two clocks")
     unit = "{:.6f}" if tool == "diamond" else "{:.3f}"
+    value = unit.format(template_bound(case))
     commands: list[str] = []
     for role in (role for role in sections if role in case.constraint_roles):
-        lines = sections[role]
-        per_clock = ["<src_clock>" in line for line in lines]
-        if any(per_clock) and not all(per_clock):
-            raise ValueError(f"{path.name}: section {role} mixes lines with and without <src_clock>")
-        if any(per_clock):
-            for name, period in periods.items():
-                value = min(period, min(other for key, other in periods.items() if key != name))
-                commands.extend(line.replace("<src_clock>", name).replace("<max_delay_ns>", unit.format(value)) for line in lines)
-        else:
-            commands.extend(line.replace("<max_delay_ns>", unit.format(min(periods.values()))) for line in lines)
+        commands.extend(line.replace("<max_delay_ns>", value) for line in sections[role])
     for command in commands:
         if re.search(r"<[a-z_]+>", command):
             raise ValueError(f"Case {case.name}: {path.name} has a placeholder that the runner does not fill: {command}")
@@ -977,6 +1013,10 @@ def expected_check_names(case: SynthCase, tool: str) -> list[str]:
         names += [f"preference:{spec['label']}" for spec in case.preference_checks]
     if tool == "vivado" and case.test_corrupt.get("report") in VIVADO_TCL_CORRUPTIONS:
         names.append("test_corrupt:original")
+    if tool in ("libero", "diamond") and case.window_roles:
+        names.append(ENDPOINT_CHECK)
+    if tool == "libero" and case.constraint_files:
+        names.append(UNCONSTRAINED_CHECK)
     return names + constraint_check_names(case, tool)
 
 
@@ -1936,6 +1976,49 @@ def trace_items(section: str) -> list[tuple[str, str]]:
     return items
 
 
+def is_window_command(label: str, command: str) -> bool:
+    """A filled-in s1 or dst command of the Libero or Diamond template."""
+    return label.startswith("lm_util_cdc:") and bool(re.search(r"_lmcdc_(s1|dst)\b", command))
+
+
+def endpoint_detail(found: dict[str, set[str]], expected: list[str], bad: list[str]) -> tuple[bool, str]:
+    """(ok, detail) of an endpoint check: every analysis lists exactly the expected registers."""
+    want = set(expected)
+    parts = []
+    for name, endpoints in found.items():
+        missing = sorted(want - endpoints)
+        extra = sorted(endpoints - want)
+        parts.append(f"{name}={len(endpoints)} {name}_missing={','.join(missing)} {name}_unexpected={','.join(extra)}")
+    ok = bool(found) and all(endpoints == want for endpoints in found.values()) and not bad
+    return ok, f"expected={len(want)} " + " ".join(parts) + f" bad={';'.join(bad)}"
+
+
+def diamond_endpoint_check(analyses: dict[str, "TraceAnalysis"], constraints: list[tuple[str, str, list[str]]], expected: list[str]) -> tuple[bool, str]:
+    """The registers listed under the s1 and dst template preferences, in the setup and in the hold analysis.
+
+    Every occurrence of a window preference lists exactly as many paths as it
+    scores; the union of their destinations must be the expected set in both
+    analyses.
+    """
+    windows = [command for label, command, _ in constraints if is_window_command(label, command)]
+    if set(analyses) != {"setup", "hold"}:
+        return False, "LM_ERROR: TRACE report has no setup and hold analysis"
+    found: dict[str, set[str]] = {}
+    bad: list[str] = []
+    for name in ("setup", "hold"):
+        found[name] = set()
+        for command in windows:
+            sections = [s for s in analyses[name].sections if lpf_tokens(s.preference) == lpf_tokens(command)]
+            if not sections:
+                bad.append(f"{name}:not_listed:{command}")
+            for section in sections:
+                items = section.items
+                if len(items) != section.scored:
+                    bad.append(f"{name}:scored={section.scored}:listed={len(items)}")
+                found[name].update(destination for _, destination in items)
+    return endpoint_detail(found, expected, bad)
+
+
 def diamond_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]:
     lines: list[str] = []
     top = wrapper_name()
@@ -2054,6 +2137,12 @@ def diamond_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]
         if constraints:
             pref_errors = [line.strip() for line in map_text.splitlines() if re.search(r"(Syntax|Semantic) error|preference .*(ignored|error)", line, flags=re.IGNORECASE)]
             check("constraints:valid", not map_error and not pref_errors, map_error or f"preference_errors={len(pref_errors)}" + (f" first={pref_errors[0]}" if pref_errors else ""))
+        if case.window_roles:
+            if twr_error or map_error:
+                check(ENDPOINT_CHECK, False, twr_error or map_error)
+            else:
+                ok, detail = diamond_endpoint_check(analyses, constraints, case.constraint_endpoints(target_keys(target)))
+                check(ENDPOINT_CHECK, ok, detail)
         for spec in case.preference_checks:
             # a preference of lpf_lines: present in both TRACE analyses, every
             # occurrence with the expected score (positive: applied; zero:
@@ -2500,12 +2589,138 @@ def smarttime_checks(case: SynthCase, script_dir: Path) -> list[str]:
             "}",
             f"lm_check constraints:listed [expr {{$lm_listed == {expected}}}] "
             f'[expr {{$lm_listed < 0 ? "LM_ERROR: a SmartTime list command failed" : "expected={expected} listed=$lm_listed"}}]',
+            *smarttime_path_dump(case, reports),
             f"catch {{report -type cdc -format text {tcl(reports + '/info_smarttime_cdc.txt')}}}",
             f"catch {{report -type timing -format text {tcl(reports + '/smarttime_timing.txt')}}}",
             "close $lm_fh",
         ]
     )
     return lines
+
+
+SMARTTIME_PATHS = "smarttime_cdc_paths.txt"
+SMARTTIME_PATH_LIMIT = 10000
+
+
+def smarttime_path_dump(case: SynthCase, reports: str) -> list[str]:
+    """Tcl that writes the setup and hold paths between every ordered pair of case clocks (list_paths, CSV)."""
+    if not case.window_roles:
+        return []
+    clocks = [clock_name(port) for port in dict(case.options.get("clocks", {}))]
+    pairs = " ".join(f"{a} {b}" for a in clocks for b in clocks if a != b)
+    return [
+        f"catch {{set_options -limit_max_paths {SMARTTIME_PATH_LIMIT}}}",
+        f"set lm_pf [open {tcl(reports + '/' + SMARTTIME_PATHS)} w]",
+        f"foreach {{lm_from lm_to}} {{{pairs}}} {{",
+        "  foreach lm_an {max min} {",
+        "    set lm_r [catch {list_paths -analysis $lm_an -format csv -from_clock $lm_from -to_clock $lm_to} lm_out]",
+        '    puts $lm_pf "=== $lm_an $lm_from $lm_to $lm_r"',
+        "    puts $lm_pf $lm_out",
+        "  }",
+        "}",
+        'puts $lm_pf "=== end"',
+        "close $lm_pf",
+    ]
+
+
+SMARTTIME_NO_SET = re.compile(r"^Error while executing command list_paths: Unable to find Inter-clockdomain set from \S+ to \S+\s*$")
+
+
+def smarttime_endpoint_check(text: str, expected: list[str], bound: float) -> tuple[bool, str]:
+    """The registers that the s1 and dst windows constrain, from the list_paths dump of SmartTime.
+
+    Every inter-clock path that ends at the D pin of an _lmcdc_ register must
+    start at the CLK pin of an _lmcdc_src register and carry the window: a
+    required time equal to <max_delay_ns> in the max analysis and a required
+    time equal to the hold time (a 0 ns minimum delay) in the min analysis.
+    The endpoints must be exactly the expected set in both analyses.
+    """
+    blocks = re.split(r"^=== ", text, flags=re.MULTILINE)
+    if len(blocks) < 2 or blocks[-1].strip() != "end":
+        return False, f"LM_ERROR: SmartTime path listing {SMARTTIME_PATHS} is not complete"
+    found: dict[str, set[str]] = {"max": set(), "min": set()}
+    bad: list[str] = []
+    for block in blocks[1:-1]:
+        head, _, body = block.partition("\n")
+        fields = head.split()
+        if len(fields) != 4 or fields[0] not in found or fields[3] not in ("0", "1"):
+            return False, f"LM_ERROR: SmartTime path listing has a malformed header: {head.strip()}"
+        analysis, lines = fields[0], [line for line in body.splitlines() if line.strip()]
+        if fields[3] == "1":
+            if len(lines) != 1 or not SMARTTIME_NO_SET.match(lines[0]):
+                return False, f"LM_ERROR: list_paths failed for {fields[1]} -> {fields[2]}: {' '.join(lines)[:200]}"
+            continue
+        if lines == ["No Path"]:
+            continue
+        column = "Setup (ns)" if analysis == "max" else "Hold (ns)"
+        header = lines[0].split(",") if lines else []
+        if header[:3] != ["", "From", "To"] or "Required (ns)" not in header or column not in header:
+            return False, f"LM_ERROR: list_paths output for {fields[1]} -> {fields[2]} has no CSV header with {column}"
+        rows = lines[1:]
+        if len(rows) >= SMARTTIME_PATH_LIMIT:
+            return False, f"LM_ERROR: list_paths output for {fields[1]} -> {fields[2]} reaches the path limit {SMARTTIME_PATH_LIMIT}"
+        for row in rows:
+            cells = row.split(",")
+            if len(cells) != len(header) or not re.fullmatch(r"Path \d+", cells[0]):
+                return False, f"LM_ERROR: list_paths output for {fields[1]} -> {fields[2]} has a malformed row: {row[:200]}"
+            source, destination = cells[1], cells[2]
+            if "_lmcdc_" not in destination:
+                continue
+            register, _, pin = destination.rpartition(":")
+            try:
+                required = float(cells[header.index("Required (ns)")])
+                check_time = float(cells[header.index(column)])
+            except ValueError:
+                return False, f"LM_ERROR: list_paths output for {fields[1]} -> {fields[2]} has a malformed row: {row[:200]}"
+            window = bound if analysis == "max" else check_time
+            if pin != "D" or "_lmcdc_src" not in source or not source.endswith(":CLK") or abs(required - window) > 0.0005:
+                bad.append(f"{analysis}:{source}->{destination}:required={required:.3f}")
+            found[analysis].add(register)
+    return endpoint_detail(found, expected, bad)
+
+
+COVERAGE_LIST = re.compile(r"^\s*-\s*(Setup|Hold) unconstrained for the following pins?:\s*$")
+
+
+def libero_unconstrained_pins(text: str) -> tuple[dict[str, set[str]], str]:
+    """The pins listed as setup and as hold unconstrained in a Libero constraint coverage report (XML)."""
+    import xml.etree.ElementTree as ET
+
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as exc:
+        return {}, f"LM_ERROR: constraint coverage report is not well-formed XML: {exc}"
+    names = [element.text or "" for element in root.iter("name")]
+    if "Coverage Summary" not in names or not any(name.startswith("Clock domain") for name in names):
+        return {}, "LM_ERROR: constraint coverage report has no Coverage Summary and clock domain sections"
+    pins: dict[str, set[str]] = {"setup": set(), "hold": set()}
+    for section in root.iter("section"):
+        pending = ""
+        for child in section:
+            if child.tag == "text":
+                match = COVERAGE_LIST.match(child.text or "")
+                if match:
+                    pending = match.group(1).lower()
+                elif (child.text or "").strip():
+                    pending = ""
+            elif child.tag == "list":
+                if pending:
+                    pins[pending].update((item.text or "").strip() for item in child.iter("item"))
+                pending = ""
+    return pins, ""
+
+
+def libero_unconstrained_check(text: str, error: str, expected: list[str]) -> tuple[bool, str]:
+    """The _lmcdc_ pins that place and route left unconstrained are exactly the expected ones (setup and hold)."""
+    if error:
+        return False, error
+    pins, error = libero_unconstrained_pins(text)
+    if error:
+        return False, error
+    want = set(expected)
+    found = {kind: {pin for pin in listed if "_lmcdc_" in pin} for kind, listed in pins.items()}
+    ok = all(listed == want for listed in found.values())
+    return ok, " ".join(f"{kind}={','.join(sorted(listed))}" for kind, listed in found.items()) + f" expected={','.join(sorted(want))}"
 
 
 def libero_netlist(case_dir: Path, top: str) -> Path:
@@ -2575,6 +2790,19 @@ def libero_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]:
         text = "" if srr_error else srr_path.read_text(encoding="utf-8", errors="ignore")
         ok, detail = warning_check(text, srr_error, r"^@W:", case.no_warnings, allowed_warnings(target))
         check("no_warnings", ok, detail)
+
+    if case.window_roles:
+        paths_text, paths_error = read_report(case_dir / "reports" / SMARTTIME_PATHS, "SmartTime path listing")
+        if paths_error:
+            check(ENDPOINT_CHECK, False, paths_error)
+        else:
+            ok, detail = smarttime_endpoint_check(paths_text, case.constraint_endpoints(target_keys(target)), template_bound(case))
+            check(ENDPOINT_CHECK, ok, detail)
+    if case.constraint_files:
+        coverage = case_dir / "project" / "designer" / top / f"{top}_place_and_route_constraint_coverage.xml"
+        cov_text, cov_error = read_report(coverage, "Libero place-and-route constraint coverage report")
+        ok, detail = libero_unconstrained_check(cov_text, cov_error, case.unconstrained_pins)
+        check(UNCONSTRAINED_CHECK, ok, detail)
 
     if case_constraints(case, "libero"):
         # every SmartTime check: a missing or incomplete output reports an

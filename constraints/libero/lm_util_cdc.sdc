@@ -12,12 +12,16 @@
 #  1. Keep the sections of the roles that the design uses (constraints/
 #     README.md lists the roles of each lm_util_cdc unit) and delete the
 #     others.
-#  2. In section s1, repeat the two lines for every clock that launches
-#     into _lmcdc_s1 registers: <src_clock> is that clock and
-#     <max_delay_ns> is min(T_src, T_dst), with the shortest destination
-#     period when the clock crosses into several domains.
-#  3. Replace <max_delay_ns> of section dst with the smallest min(T_src,
-#     T_dst) of the _lmcdc_src to _lmcdc_dst crossings.
+#  2. Replace <max_delay_ns> of each section with the smallest min(T_src,
+#     T_dst) of its crossings: from _lmcdc_src to _lmcdc_s1 for s1, from
+#     _lmcdc_src to _lmcdc_dst for dst.
+#
+# Sections s1 and dst start at the clock pins of the _lmcdc_src launch
+# registers, never at a clock: a clock that launches no crossing gets no
+# requirement, and neither does an _lmcdc_s1 driven by an input pin (R154),
+# which has no launch register. In a design whose _lmcdc_s1 stages are all
+# driven by input pins (no _lmcdc_src at all), delete section s1: its
+# -from collection would be empty, which SmartTime reports as an error.
 #
 # SmartTime has no register-to-register skew constraint: the window
 # [0, max_delay] bounds the skew between the bits of a group to
@@ -37,8 +41,8 @@
 # the same way for its test cases.
 
 # lmcdc section: s1
-set_max_delay <max_delay_ns> -ignore_clock_latency -from [get_clocks {<src_clock>}] -to [get_pins {*_lmcdc_s1*/D}]
-set_min_delay 0.000 -ignore_clock_latency -from [get_clocks {<src_clock>}] -to [get_pins {*_lmcdc_s1*/D}]
+set_max_delay <max_delay_ns> -ignore_clock_latency -from [get_pins {*_lmcdc_src*/CLK}] -to [get_pins {*_lmcdc_s1*/D}]
+set_min_delay 0.000 -ignore_clock_latency -from [get_pins {*_lmcdc_src*/CLK}] -to [get_pins {*_lmcdc_s1*/D}]
 # lmcdc section end
 
 # lmcdc section: dst

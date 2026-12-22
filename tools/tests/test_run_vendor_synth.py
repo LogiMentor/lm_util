@@ -1374,6 +1374,7 @@ def cdc_case(**options: object) -> rv.SynthCase:
         "clocks": {"clk_a_i": 10.0, "clk_b_i": 7.3},
         "constraint_files": True,
         "constraint_roles": ["s1"],
+        "constraint_endpoints": {"libero": ["inst_dut/s1[0]"], "diamond": ["inst_dut/s1[0]"]},
         "constraint_log": {
             "vivado": ["set_max_delay -datapath_only 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4", "set_bus_skew 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4"],
             "quartus": [
@@ -1401,22 +1402,19 @@ class ConstraintFileTest(unittest.TestCase):
         self.assertEqual(
             rv.template_commands(cdc_case(), "libero"),
             [
-                "set_max_delay 7.300 -ignore_clock_latency -from [get_clocks {clk_clk_a_i}] -to [get_pins {*_lmcdc_s1*/D}]",
-                "set_min_delay 0.000 -ignore_clock_latency -from [get_clocks {clk_clk_a_i}] -to [get_pins {*_lmcdc_s1*/D}]",
-                "set_max_delay 7.300 -ignore_clock_latency -from [get_clocks {clk_clk_b_i}] -to [get_pins {*_lmcdc_s1*/D}]",
-                "set_min_delay 0.000 -ignore_clock_latency -from [get_clocks {clk_clk_b_i}] -to [get_pins {*_lmcdc_s1*/D}]",
+                "set_max_delay 7.300 -ignore_clock_latency -from [get_pins {*_lmcdc_src*/CLK}] -to [get_pins {*_lmcdc_s1*/D}]",
+                "set_min_delay 0.000 -ignore_clock_latency -from [get_pins {*_lmcdc_src*/CLK}] -to [get_pins {*_lmcdc_s1*/D}]",
             ],
         )
         self.assertEqual(
             rv.template_commands(cdc_case(), "diamond"),
             ['MAXDELAY FROM CELL "*_lmcdc_src*" TO CELL "*_lmcdc_s1*" 7.300000 ns MIN 0.000000 ns DATAPATH_ONLY;'],
         )
-        # per source clock: min(T_src, shortest other period)
+        # one consumer value per section: the shortest case clock period
         three = cdc_case(clocks={"a": 10.0, "b": 7.3, "c": 20.0})
-        values = [line.split()[1] for line in rv.template_commands(three, "libero") if line.startswith("set_max_delay")]
-        self.assertEqual(values, ["7.300", "7.300", "7.300"])
-        two = cdc_case(clocks={"a": 4.0, "c": 20.0})
-        self.assertEqual([line.split()[1] for line in rv.template_commands(two, "libero")], ["4.000", "0.000", "4.000", "0.000"])
+        self.assertEqual([line.split()[1] for line in rv.template_commands(three, "libero")], ["7.300", "0.000"])
+        # the s1 section starts at launch registers, never at a clock
+        self.assertFalse([line for line in rv.template_commands(three, "libero") if "get_clocks" in line])
         reset = cdc_case(constraint_roles=["rst"])
         self.assertEqual(rv.template_commands(reset, "diamond"), [])
         self.assertEqual(rv.template_commands(reset, "libero"), ["set_false_path -to [get_pins {*_lmcdc_rst*/ALn}]"])
@@ -1432,10 +1430,10 @@ class ConstraintFileTest(unittest.TestCase):
         ):
             with self.subTest(text=text), self.assertRaisesRegex(ValueError, message):
                 rv.template_sections(text)
-        mixed = "# lmcdc section: s1\nset_max_delay <max_delay_ns> -from [get_clocks {<src_clock>}]\nset_min_delay 0\n# lmcdc section end\n"
         unfilled = "# lmcdc section: s1\nset_max_delay <max_delay_ns> -to <unknown>\n# lmcdc section end\n"
         missing = "# lmcdc section: dst\nset_max_delay <max_delay_ns>\n# lmcdc section end\n"
-        for text, message in ((mixed, "mixes"), (unfilled, "placeholder"), (missing, "no lmcdc section s1")):
+        old_clock = "# lmcdc section: s1\nset_max_delay <max_delay_ns> -from [get_clocks {<src_clock>}]\n# lmcdc section end\n"
+        for text, message in ((unfilled, "placeholder"), (missing, "no lmcdc section s1"), (old_clock, "placeholder")):
             with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / "lm_util_cdc.sdc"
                 path.write_text(text, encoding="utf-8")
@@ -1445,9 +1443,21 @@ class ConstraintFileTest(unittest.TestCase):
     def test_constraint_file_options_are_validated(self) -> None:
         base = {"name": "x", "entity": "e", "constraint_files": True, "constraint_roles": ["s1"]}
         logs = {"vivado": ["set_false_path to=1"], "quartus": ["set_false_path to=1"]}
-        rv.validate_expectations("x", {**base, "constraint_log": logs})
-        rv.validate_expectations("x", {**base, "tools": ["libero", "diamond"]})
+        ends = {"libero": ["a"], "diamond": ["a"]}
+        rv.validate_expectations("x", {**base, "constraint_log": logs, "constraint_endpoints": ends})
+        rv.validate_expectations("x", {**base, "tools": ["libero", "diamond"], "constraint_endpoints": ends})
+        rv.validate_expectations(
+            "x", {**base, "tools": ["diamond"], "constraint_endpoints": {"diamond_synplify": ["a"], "diamond_lse": ["a_i0"]}}
+        )
+        rv.validate_expectations("x", {**base, "constraint_roles": ["rst"], "constraint_log": logs})
         for options, message in (
+            ({**base, "constraint_log": logs}, "constraint_endpoints.libero"),
+            ({**base, "tools": ["diamond"], "constraint_endpoints": {"diamond_lse": ["a"]}}, "diamond_synplify and .diamond_lse"),
+            ({**base, "tools": ["libero"], "constraint_endpoints": {"libero": []}}, "non-empty"),
+            ({**base, "tools": ["libero"], "constraint_endpoints": {"vivado": ["a"], "libero": ["a"]}}, "keyed by"),
+            ({**base, "constraint_roles": ["rst"], "constraint_log": logs, "constraint_endpoints": ends}, "s1 or dst"),
+            ({**base, "tools": ["libero"], "constraint_endpoints": ends, "unconstrained_pins": ["a:D"]}, "_lmcdc_ pins"),
+            ({"name": "x", "entity": "e", "unconstrained_pins": ["x_lmcdc_s1:D"]}, "go with constraint_files"),
             ({**base, "constraint_roles": [], "constraint_log": logs}, "constraint_roles"),
             ({**base, "constraint_roles": ["s2"], "constraint_log": logs}, "constraint_roles"),
             ({**base, "constraint_log": {"vivado": logs["vivado"]}}, "constraint_log.quartus"),
@@ -1464,10 +1474,21 @@ class ConstraintFileTest(unittest.TestCase):
             self.assertIn(name, vivado)
         self.assertNotIn("constraint:lm_util_cdc:file:objects", vivado)
         self.assertIn("constraints:max_skew_reported", rv.expected_check_names(case, "quartus"))
-        self.assertIn("constraint:lm_util_cdc:4:objects", rv.expected_check_names(case, "libero"))
-        self.assertIn("constraint:lm_util_cdc:1:scored", rv.expected_check_names(case, "diamond"))
+        libero = rv.expected_check_names(case, "libero")
+        self.assertIn("constraint:lm_util_cdc:2:objects", libero)
+        self.assertNotIn("constraint:lm_util_cdc:3:objects", libero)
+        diamond = rv.expected_check_names(case, "diamond")
+        self.assertIn("constraint:lm_util_cdc:1:scored", diamond)
+        # endpoint coverage on the templates, unconstrained pins on Libero
+        self.assertIn(rv.ENDPOINT_CHECK, libero)
+        self.assertIn(rv.ENDPOINT_CHECK, diamond)
+        self.assertIn(rv.UNCONSTRAINED_CHECK, libero)
+        self.assertNotIn(rv.UNCONSTRAINED_CHECK, diamond)
+        reset = cdc_case(constraint_roles=["rst"], constraint_endpoints={})
+        self.assertNotIn(rv.ENDPOINT_CHECK, rv.expected_check_names(reset, "libero"))
+        self.assertIn(rv.UNCONSTRAINED_CHECK, rv.expected_check_names(reset, "libero"))
         # the exceptions of the procedural files come from their log
-        self.assertEqual([rv.expected_exceptions(case, tool) for tool in ("vivado", "quartus", "libero")], [1, 2, 4])
+        self.assertEqual([rv.expected_exceptions(case, tool) for tool in ("vivado", "quartus", "libero")], [1, 2, 2])
         # TRACE path checks belong to Diamond only
         timed = cdc_case(timing_timed=[{"label": "p", "from": "a", "to": "b"}])
         self.assertFalse([name for name in rv.expected_check_names(timed, "quartus") if name.startswith("timing:")])
@@ -1607,6 +1628,111 @@ class CdcCaseTest(unittest.TestCase):
 
 
 DATA = Path(__file__).resolve().parent / "data"
+WINDOW_S1 = 'MAXDELAY FROM CELL "*_lmcdc_src*" TO CELL "*_lmcdc_s1*" 7.300000 ns MIN 0.000000 ns DATAPATH_ONLY;'
+WINDOW_DST = 'MAXDELAY FROM CELL "*_lmcdc_src*" TO CELL "*_lmcdc_dst*" 7.300000 ns MIN 0.000000 ns DATAPATH_ONLY;'
+FIXTURE_ENDPOINTS = ["inst_dut/s_bit_lmcdc_s1_17"] + [f"inst_dut/s_data_lmcdc_dst_i{i}" for i in range(1, 5)]
+BITS_ENDPOINTS = [f"inst_dut/inst_bus/s_data_lmcdc_s1[{i}]" for i in range(4)]
+
+
+class EndpointCoverageTest(unittest.TestCase):
+    """The exact registers that the Libero and Diamond templates constrain (real reports)."""
+
+    def smarttime(self) -> str:
+        return (DATA / "libero" / "cdc_bits_smarttime_cdc_paths.txt").read_text(encoding="utf-8")
+
+    def test_smarttime_paths_of_the_real_case(self) -> None:
+        ok, detail = rv.smarttime_endpoint_check(self.smarttime(), BITS_ENDPOINTS, 7.3)
+        self.assertTrue(ok, detail)
+        self.assertIn("max=4", detail)
+        self.assertIn("min=4", detail)
+
+    def test_smarttime_endpoint_sets_must_match_exactly(self) -> None:
+        text = self.smarttime()
+        # a missing and an unexpected endpoint
+        ok, detail = rv.smarttime_endpoint_check(text, BITS_ENDPOINTS[:3] + ["inst_dut/other_lmcdc_s1[0]"], 7.3)
+        self.assertFalse(ok)
+        self.assertIn("max_missing=inst_dut/other_lmcdc_s1[0]", detail)
+        self.assertIn("max_unexpected=inst_dut/inst_bus/s_data_lmcdc_s1[3]", detail)
+        # an endpoint listed in the max analysis only
+        lines = text.splitlines()
+        cut = "\n".join(line for line in lines if not (line.startswith("Path 4,") and line.endswith(",0.068,0.068")))
+        ok, detail = rv.smarttime_endpoint_check(cut + "\n", BITS_ENDPOINTS, 7.3)
+        self.assertFalse(ok)
+        self.assertIn("min_missing=inst_dut/inst_bus/s_data_lmcdc_s1[1]", detail)
+
+    def test_smarttime_window_values_and_launch_points(self) -> None:
+        text = self.smarttime()
+        # another bound than the template value
+        self.assertIn("required=7.300", rv.smarttime_endpoint_check(text, BITS_ENDPOINTS, 5.0)[1])
+        self.assertFalse(rv.smarttime_endpoint_check(text, BITS_ENDPOINTS, 5.0)[0])
+        # a min-analysis required time that is not the hold time: no 0 ns minimum delay
+        shifted = text.replace(",0.071,0.071", ",0.571,0.071")
+        ok, detail = rv.smarttime_endpoint_check(shifted, BITS_ENDPOINTS, 7.3)
+        self.assertFalse(ok)
+        self.assertIn("min:inst_dut/s_data_lmcdc_src[0]:CLK->inst_dut/inst_bus/s_data_lmcdc_s1[0]:D:required=0.571", detail)
+        # a path that does not start at the clock pin of a launch register
+        other = text.replace("inst_dut/s_data_lmcdc_src[2]:CLK", "inst_dut/s_other[2]:CLK", 1)
+        self.assertIn("max:inst_dut/s_other[2]:CLK", rv.smarttime_endpoint_check(other, BITS_ENDPOINTS, 7.3)[1])
+
+    def test_smarttime_incomplete_or_failed_listings_are_rejected(self) -> None:
+        text = self.smarttime()
+        for damaged in (
+            text.replace("=== end\n", ""),
+            text.replace(",From,To,Delay (ns)", ",From,Delay (ns)", 1),
+            text.replace("Unable to find Inter-clockdomain set", "Invalid clock name", 1),
+            text.replace("=== max clk_clk_a_i clk_clk_b_i 0", "=== max clk_clk_a_i 0"),
+            text.replace(",0.369,6.931,", ",0.369,", 1),
+            text.replace("Path 1,", "Row 1,", 1),
+        ):
+            with self.subTest(damaged=damaged[:80]):
+                ok, detail = rv.smarttime_endpoint_check(damaged, BITS_ENDPOINTS, 7.3)
+                self.assertFalse(ok)
+                self.assertTrue(detail.startswith("LM_ERROR"), detail)
+
+    def test_smarttime_path_dump_covers_every_ordered_clock_pair(self) -> None:
+        lines = "\n".join(rv.smarttime_path_dump(cdc_case(clocks={"a": 1.0, "b": 2.0, "c": 3.0}), "/r"))
+        self.assertIn("{clk_a clk_b clk_a clk_c clk_b clk_a clk_b clk_c clk_c clk_a clk_c clk_b}", lines)
+        self.assertIn("-limit_max_paths", lines)
+        self.assertEqual(rv.smarttime_path_dump(cdc_case(constraint_roles=["rst"]), "/r"), [])
+
+    def test_coverage_report_of_the_real_case(self) -> None:
+        text = (DATA / "libero" / "cdc_bits_constraint_coverage.xml").read_text(encoding="utf-8")
+        pad = "inst_dut/inst_pad/s_data_lmcdc_s1[0]:D"
+        ok, detail = rv.libero_unconstrained_check(text, "", [pad])
+        self.assertTrue(ok, detail)
+        pins, error = rv.libero_unconstrained_pins(text)
+        self.assertEqual(error, "")
+        # the registers that the window constrains are not listed
+        self.assertFalse({f"{name}:D" for name in BITS_ENDPOINTS} & (pins["setup"] | pins["hold"]))
+        self.assertFalse(rv.libero_unconstrained_check(text, "", [])[0])
+        # a window endpoint reported as unconstrained fails
+        listed = text.replace(f"<item>{pad}</item>", f"<item>{pad}</item>\n <item>{BITS_ENDPOINTS[0]}:D</item>")
+        self.assertFalse(rv.libero_unconstrained_check(listed, "", [pad])[0])
+        for damaged in (text[: len(text) // 2], text.replace("<name>Coverage Summary</name>", "<name>Summary</name>")):
+            with self.subTest(damaged=len(damaged)):
+                ok, detail = rv.libero_unconstrained_check(damaged, "", [pad])
+                self.assertFalse(ok)
+                self.assertTrue(detail.startswith("LM_ERROR"), detail)
+        self.assertEqual(rv.libero_unconstrained_check("", "LM_ERROR: missing", [pad]), (False, "LM_ERROR: missing"))
+
+    def test_trace_endpoints_of_a_real_report(self) -> None:
+        analyses, _ = rv.parse_trace(real_trace("cdc_fixture_lse"))
+        constraints = [("lm_util_cdc:1", WINDOW_S1, []), ("lm_util_cdc:2", WINDOW_DST, [])]
+        ok, detail = rv.diamond_endpoint_check(analyses, constraints, FIXTURE_ENDPOINTS)
+        self.assertTrue(ok, detail)
+        ok, detail = rv.diamond_endpoint_check(analyses, constraints, FIXTURE_ENDPOINTS[1:])
+        self.assertFalse(ok)
+        self.assertIn("setup_unexpected=inst_dut/s_bit_lmcdc_s1_17", detail)
+        # a window preference that TRACE does not list
+        missing = [("lm_util_cdc:1", WINDOW_S1.replace("7.300000", "6.000000"), [])]
+        self.assertIn("not_listed", rv.diamond_endpoint_check(analyses, missing, FIXTURE_ENDPOINTS[:1])[1])
+        # a score that disagrees with the listed paths
+        section = next(s for s in analyses["hold"].sections if "_lmcdc_dst" in s.preference)
+        analyses["hold"].sections[analyses["hold"].sections.index(section)] = dataclasses.replace(section, scored=section.scored + 1)
+        ok, detail = rv.diamond_endpoint_check(analyses, constraints, FIXTURE_ENDPOINTS)
+        self.assertFalse(ok)
+        self.assertIn("hold:scored=5:listed=4", detail)
+        self.assertTrue(rv.diamond_endpoint_check({}, constraints, FIXTURE_ENDPOINTS)[1].startswith("LM_ERROR"))
 
 
 class QuartusNetDelayTest(unittest.TestCase):
