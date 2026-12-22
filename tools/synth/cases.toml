@@ -1152,7 +1152,7 @@ tools = ["vivado", "quartus", "diamond_synplify"]
 name = "neg_chain_renamed"
 entity = "lm_synth_neg_renamed"
 category = "negative"
-description = "Attributed chain whose signal name differs from the checked one. No register matches the checked name, so every chain check finds nothing; the constraint example of lm_util_ccd_resync matches no register: Vivado rejects set_false_path for an empty -to and lists no exception, Quartus ignores it and lists no exception. The Vivado and Diamond I/O register checks fail because they find no chain register to check."
+description = "Attributed chain whose signal name differs from the checked one. No register matches the checked name, so every chain check finds nothing; the constraint example of lm_util_ccd_resync matches no register: Vivado rejects set_false_path for an empty -to and lists no exception, Quartus ignores it and lists no exception. The I/O register checks of every tool fail because they find no chain register to check."
 tags = ["negative"]
 extra_files = ["tools/synth/negative/lm_synth_neg_renamed.vhd"]
 generics = { g_meta_levels = 2 }
@@ -1183,6 +1183,7 @@ constraint_tools = ["vivado", "quartus"]
 "constraints:valid" = 'invalid='
 "constraints:not_overridden" = 'overridden=0 rows='
 "constraints:not_ignored" = 'ignored=set_false_path -to \[get_registers \{\*s_din_meta\[0\]\}\]'
+"chains:no_io_register" = 'registers=0 io_registers=0 pins='
 
 [cases.expect_failed_checks.diamond_synplify]
 "chain:din_meta:count" = 'expected=2 found=0'
@@ -1197,6 +1198,7 @@ constraint_tools = ["vivado", "quartus"]
 [cases.expect_failed_checks.libero]
 "chain:din_meta:count" = 'expected=2 found=0'
 "chain:din_meta:cell_type" = 'not_sle='
+"chains:no_io_register" = 'registers=0 io_registers=0'
 
 [[cases]]
 name = "neg_shift_register"

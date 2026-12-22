@@ -179,6 +179,7 @@ REAL_OUTCOMES = [
         "constraints:valid": "invalid=",
         "constraints:not_overridden": "overridden=0 rows=",
         "constraints:not_ignored": "ignored=set_false_path -to [get_registers {*s_din_meta[0]}]",
+        rv.NO_IO_REGISTER: "registers=0 io_registers=0 pins=",
     }),
     ("cdc_reset_fanout_gsr_default", DIAMOND_SYNPLIFY, {
         rv.GSR_CHECK: "gsrs=1 inferred=inst_dut/inst_sync/s_rst_n",
@@ -1593,9 +1594,14 @@ class IoRegisterTest(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as tmp:
             case_dir = Path(tmp)
-            path = case_dir / "project" / "designer" / "top" / "top_compile_netlist_resources.rpt"
+            path = case_dir / "project" / "designer" / "top" / "top_layout_log.log"
             path.parent.mkdir(parents=True)
             self.assertTrue(rv.libero_io_registers(case_dir, "top")[1].startswith("LM_ERROR"))
+            head = "I/O Register Combining   : ON\n\nResource Usage\n"
+            rows = head + rows
+            # a run without I/O register combining proves nothing
+            path.write_text(rows.format(used=0).replace(": ON", ": OFF"), encoding="utf-8")
+            self.assertIn("I/O Register Combining : ON", rv.libero_io_registers(case_dir, "top")[1])
             path.write_text(rows.format(used=0), encoding="utf-8")
             self.assertEqual(rv.libero_io_registers(case_dir, "top"), (0, ""))
             path.write_text(rows.format(used=2), encoding="utf-8")

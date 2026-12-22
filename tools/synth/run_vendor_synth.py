@@ -2550,7 +2550,17 @@ def write_libero_script(path: Path, target: Target, case: SynthCase, top: str, s
         lines.append(f"  create_links -sdc {tcl(timing_sdc.as_posix())}")
         for tool in ("PLACEROUTE", "VERIFYTIMING"):
             lines.append(f"  organize_tool_files -tool {{{tool}}} -file {tcl(timing_sdc.as_posix())} -module {tcl(module)} -input_type {{constraint}}")
+    elif case.chains and clocks:
+        # the clocks make place and route timing driven, the only mode in
+        # which it combines registers into I/O registers
+        lines.append(f"  create_links -sdc {tcl(timing_sdc.as_posix())}")
+        lines.append(f"  organize_tool_files -tool {{PLACEROUTE}} -file {tcl(timing_sdc.as_posix())} -module {tcl(module)} -input_type {{constraint}}")
     lines.append("  run_tool -name {SYNTHESIZE}")
+    if case.chains:
+        # let place and route combine registers into I/O registers, so that
+        # chains:no_io_register sees whether a synchronizer stage moved
+        # there (timing-driven place and route only)
+        lines.append("  configure_tool -name {PLACEROUTE} -params {IOREG_COMBINING:true}")
     if libero_needs_timing(case):
         st = script_dir / "smarttime_checks.tcl"
         st.write_text("\n".join(smarttime_checks(case, script_dir)) + "\n", encoding="utf-8")
@@ -2769,18 +2779,23 @@ LIBERO_IO_REGISTERS = re.compile(r"^\| I/O Register Flip-Flops\s*\| (\d+)\s*\| (
 
 
 def libero_io_registers(case_dir: Path, top: str) -> tuple[int, str]:
-    """(I/O register flip-flops used, error) from the compile resource report.
+    """(I/O register flip-flops used, error) from the resource table of the place-and-route log.
 
-    The report gives a count, not names: a case with synchronizer chains
-    passes only when the design uses no I/O register flip-flop at all.
+    Place and route runs with I/O register combining on for every case with
+    chains, so this is the final placement. The table gives a count, not
+    names: a case with synchronizer chains passes only when the design uses
+    no I/O register flip-flop at all.
     """
-    path = case_dir / "project" / "designer" / top / f"{top}_compile_netlist_resources.rpt"
-    text, error = read_report(path, "Libero compile resource report")
+    path = case_dir / "project" / "designer" / top / f"{top}_layout_log.log"
+    text, error = read_report(path, "Libero place-and-route log")
     if error:
         return 0, error
-    rows = LIBERO_IO_REGISTERS.findall(text)
-    if len(rows) != 1 or "| -- Enable I/O Flip-Flops" not in text:
-        return 0, f"LM_ERROR: Libero compile resource report has no single complete 'I/O Register Flip-Flops' row: {path.name}"
+    if not re.search(r"^I/O Register Combining\s*:\s*ON\s*$", text, flags=re.MULTILINE):
+        return 0, f"LM_ERROR: Libero place-and-route log does not state 'I/O Register Combining : ON': {path.name}"
+    usage = text.partition("\nResource Usage")[2]
+    rows = LIBERO_IO_REGISTERS.findall(usage)
+    if len(rows) != 1 or "| -- Enable I/O Flip-Flops" not in usage:
+        return 0, f"LM_ERROR: Libero place-and-route log has no single complete 'I/O Register Flip-Flops' row: {path.name}"
     return int(rows[0][0]), ""
 
 
@@ -2814,9 +2829,12 @@ def libero_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]:
             bad = [f"{name}({cell})" for cell, name in found if cell != LIBERO_REGISTER]
             check(f"chain:{label}:cell_type", bool(found) and not bad, f"not_sle={','.join(bad)}")
         if case.chains:
-            # I/O register combining happens at compile, before place and route
+            chain_count = 0 if net_error else sum(
+                1 for cell, name in cells if cell == LIBERO_REGISTER and any(netlist_name_matches(name, list(chain["signals"])) for chain in case.chains)
+            )
             io_count, io_error = libero_io_registers(case_dir, top)
-            check(NO_IO_REGISTER, not io_error and io_count == 0, io_error or f"io_registers={io_count}")
+            io_error = net_error or io_error
+            check(NO_IO_REGISTER, not io_error and chain_count > 0 and io_count == 0, io_error or f"registers={chain_count} io_registers={io_count}")
         if case.registers is not None:
             check("registers", not net_error and len(registers) == case.registers, net_error or f"expected={case.registers} found={len(registers)}")
         if case.no_shift_register:
@@ -3425,6 +3443,7 @@ def quartus_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]
         meta_path = case_dir / "reports" / "metastability.rpt"
         meta_error = metastability_report_error(meta_path)
         chains = [] if meta_error else parse_metastability(meta_path.read_text(encoding="utf-8", errors="ignore"))
+        chain_count = 0
         for chain in case.chains:
             label, signals, expected = chain["label"], list(chain["signals"]), int(chain["registers"])
             if meta_error:
@@ -3432,6 +3451,7 @@ def quartus_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]
                 check(f"chain:{label}:synchronizer", False, meta_error)
                 continue
             found = [(reg, item["method"]) for item in chains for reg in item["registers"] if leaf_matches(reg, signals)]
+            chain_count += len(found)
             check(f"chain:{label}:count", len(found) == expected, f"expected={expected} found={len(found)}")
             not_user = [reg for reg, method in found if method != "User Specified"]
             check(
@@ -3441,7 +3461,14 @@ def quartus_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]
             )
         fit_text, fit_error = read_report(case_dir / f"{QUARTUS_PROJECT}.fit.rpt", "Fitter report")
         used, io_error = ([], fit_error) if fit_error else quartus_io_registers(fit_text)
-        check(NO_IO_REGISTER, not io_error and not used, io_error or f"io_registers={len(used)} pins={','.join(used)}")
+        # a check of nothing proves nothing: the chain registers come from
+        # the metastability report, as for chain:<label>:count
+        io_error = meta_error or io_error
+        check(
+            NO_IO_REGISTER,
+            not io_error and chain_count > 0 and not used,
+            io_error or f"registers={chain_count} io_registers={len(used)} pins={','.join(used)}",
+        )
 
     constraints = case_constraints(case, "quartus")
     if constraints:
