@@ -27,6 +27,15 @@
 # Diamond project): without it, LSE times the path from a reset pad into
 # the _lmcdc_rst stages.
 #
+# GSR inference must be off in every design that uses lm_util_cdc_reset:
+# with the default settings Map may move the reset of a synchronizer, or
+# its synchronized output, onto the global set/reset network, which TRACE
+# does not time. In the active strategy set map_infer_gsr = False (Map
+# Design: Infer GSR off, map -noinferGSR), lse_force_gsr = No (LSE: Force
+# GSR) and keep syn_force_gsr = False (Synplify Pro: Force GSR), e.g.
+#   prj_strgy set_value -strategy Strategy1 map_infer_gsr=False lse_force_gsr=No syn_force_gsr=False
+# The map report must then show "Number of GSRs: 0".
+#
 # Add the file to the implementation next to the project LPF (Diamond reads
 # every LPF of the implementation), or copy its preferences into the
 # project LPF. Lines between "# lmcdc section: <role>" and "# lmcdc section

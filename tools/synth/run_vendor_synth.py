@@ -260,6 +260,7 @@ class SynthCase:
 EXPECTATION_KEYS = ("vivado", "quartus", "diamond", "diamond_synplify", "diamond_lse", "libero")
 ENDPOINT_KEYS = ("diamond", "diamond_synplify", "diamond_lse", "libero")
 ENDPOINT_CHECK = "constraints:endpoints"
+GSR_CHECK = "gsr:not_used"
 UNCONSTRAINED_CHECK = "constraints:unconstrained"
 
 
@@ -1009,6 +1010,8 @@ def expected_check_names(case: SynthCase, tool: str) -> list[str]:
         names.append("no_warnings")
     if tool == "diamond":
         # TRACE path and preference checks: Diamond only
+        if has_reset_synchronizer(case):
+            names.append(GSR_CHECK)
         names += [f"timing:{kind}:{spec['label']}" for kind, spec in case.timing_paths]
         names += [f"preference:{spec['label']}" for spec in case.preference_checks]
     if tool == "vivado" and case.test_corrupt.get("report") in VIVADO_TCL_CORRUPTIONS:
@@ -1993,6 +1996,38 @@ def endpoint_detail(found: dict[str, set[str]], expected: list[str], bad: list[s
     return ok, f"expected={len(want)} " + " ".join(parts) + f" bad={';'.join(bad)}"
 
 
+def has_reset_synchronizer(case: SynthCase) -> bool:
+    """The case design contains a reset synchronizer: lm_util_cdc_reset, or _lmcdc_rst stages of a fixture."""
+    if case.entity == "lm_util_cdc_reset":
+        return True
+    for name in case.options.get("extra_files", []):
+        path = rel_to_repo(name)
+        if path.is_file() and re.search(r"\blm_util_cdc_reset\b|_lmcdc_rst\b", path.read_text(encoding="utf-8", errors="ignore"), flags=re.IGNORECASE):
+            return True
+    return False
+
+
+def diamond_gsr_check(map_text: str, map_error: str) -> tuple[bool, str]:
+    """Map placed no reset on the global set/reset network (GSR), which TRACE does not time.
+
+    With GSR inference on, Map may turn the pin reset of a reset
+    synchronizer, or its synchronized output, into GSR: the assertion of the
+    stages or the recovery of the downstream registers is then untimed.
+    """
+    if map_error:
+        return False, map_error
+    used = re.findall(r"^\s*Number of GSRs:\s+(\d+) out of \d+", map_text, flags=re.MULTILINE)
+    if len(used) != 1:
+        return False, "LM_ERROR: Map report has no single 'Number of GSRs' line"
+    # Synplify: "The local reset signal 'x' of the design has been inferred as
+    # Global Set Reset (GSR)..."; LSE: "The Global Set Reset (GSR) resource
+    # has been used...". Both, wrapped over lines: "The reset signal used
+    # for GSR control is 'x'."
+    inferred = re.findall(r"The\s+reset\s+signal\s+used\s+for\s+GSR\s+control\s+is\s+'([^']+)'", map_text)
+    gsrs = int(used[0])
+    return gsrs == 0 and not inferred, f"gsrs={gsrs} inferred={','.join(inferred)}"
+
+
 def diamond_endpoint_check(analyses: dict[str, "TraceAnalysis"], constraints: list[tuple[str, str, list[str]]], expected: list[str]) -> tuple[bool, str]:
     """The registers listed under the s1 and dst template preferences, in the setup and in the hold analysis.
 
@@ -2030,6 +2065,8 @@ def diamond_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]
     map_path = diamond_report(case_dir, top, ".mrp")
     map_error = diamond_map_report_error(map_path)
     map_text = "" if map_error else map_path.read_text(encoding="utf-8", errors="ignore")
+    if has_reset_synchronizer(case):
+        check(GSR_CHECK, *diamond_gsr_check(map_text, map_error))
 
     if case.chains:
         net_path = case_dir / "reports" / "netlist_map.vo"

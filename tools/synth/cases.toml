@@ -469,7 +469,7 @@ expect_passed_checks = { vivado = ["constraint:lm_util_ccd_sync_bus:1:objects", 
 name = "diamond_rst_default"
 entity = "lm_synth_diamond_rst"
 category = "cdc"
-description = "Reset synchronizer assertion under Diamond's default preferences and GSR inference."
+description = "Reset synchronizer assertion under Diamond's default preferences and GSR inference. Map infers the pin reset arst_n_i as the GSR control signal (gsr:not_used fails with it, the expected failure); with one load per synchronizer the paths checked here keep their timing."
 tags = ["cdc", "reset", "diamond"]
 tools = ["diamond"]
 extra_files = ["tools/synth/fixtures/lm_synth_diamond_rst.vhd"]
@@ -494,6 +494,9 @@ timing_timed = [
   { label = "rst_recovery", from = "*s_r_lmcdc_rst*", to = "*s_r_q*" },
   { label = "pad_rst_recovery", from = "*s_p_lmcdc_rst*", to = "*s_p_q*" },
 ]
+
+[cases.expect_failed_checks.diamond]
+"gsr:not_used" = 'gsrs=1 inferred=arst_n_i_c'
 
 [[cases]]
 name = "diamond_rst_gsr_off"
@@ -947,6 +950,59 @@ quartus = [
   "set_net_delay -max 7.300 clk_clk_a_i->clk_clk_b_i from=1 to=1 group=lm_synth_cdc_collision:inst_dut|lm_util_cdc_bits:inst_bits|s_data_lmcdc_s1",
   "set_false_path to=2",
 ]
+
+[[cases]]
+name = "cdc_reset_fanout"
+entity = "lm_synth_cdc_reset_fanout"
+category = "cdc"
+description = "lm_util_cdc_reset whose output is the asynchronous reset of 64 registers, with GSR inference off (Map infer GSR off, LSE force GSR No, Synplify force GSR False). Map uses no GSR: the synchronized reset stays an ordinary net, and TRACE times the recovery path from the last _lmcdc_rst stage to each of the 64 registers, in setup and hold."
+tags = ["cdc", "reset", "diamond", "cdc-reset"]
+diamond_strategy = { map_infer_gsr = false, lse_force_gsr = "No", syn_force_gsr = "False" }
+tools = ["diamond"]
+extra_files = ["tools/synth/fixtures/lm_synth_cdc_reset_fanout.vhd"]
+ports = [
+  "clk_i : in std_logic",
+  "arst_n_i : in std_logic",
+  "din_i : in std_logic",
+  "q_o : out std_logic",
+]
+clocks = { clk_i = 10.0 }
+lpf_lines = ["BLOCK RESETPATHS;", "BLOCK ASYNCPATHS;"]
+timing_untimed = [{ label = "pad_to_rst", from = "arst_n_i", to = "*_lmcdc_rst*", because = "asyncpaths" }]
+timing_timed = [
+  { label = "rst_stages", from = "*_lmcdc_rst*", to = "*_lmcdc_rst*" },
+  { label = "recovery", from = "*_lmcdc_rst*", to = "*s_q*" },
+]
+
+[[cases]]
+name = "cdc_reset_fanout_gsr_default"
+entity = "lm_synth_cdc_reset_fanout"
+category = "cdc"
+description = "Observation: cdc_reset_fanout with Diamond's default GSR settings. Map moves the synchronized reset s_rst_n (rst_n_o of the synchronizer, 64 loads) onto the global set/reset network: the map report names it as the GSR control signal (Synplify with its hierarchical name), and TRACE no longer times any recovery path from the last _lmcdc_rst stage to the s_q registers. The two checks that fail are the hazard this case records; the paths between the stages stay timed."
+tags = ["cdc", "reset", "diamond", "cdc-reset"]
+tools = ["diamond"]
+extra_files = ["tools/synth/fixtures/lm_synth_cdc_reset_fanout.vhd"]
+ports = [
+  "clk_i : in std_logic",
+  "arst_n_i : in std_logic",
+  "din_i : in std_logic",
+  "q_o : out std_logic",
+]
+clocks = { clk_i = 10.0 }
+lpf_lines = ["BLOCK RESETPATHS;", "BLOCK ASYNCPATHS;"]
+timing_untimed = [{ label = "pad_to_rst", from = "arst_n_i", to = "*_lmcdc_rst*", because = "asyncpaths" }]
+timing_timed = [
+  { label = "rst_stages", from = "*_lmcdc_rst*", to = "*_lmcdc_rst*" },
+  { label = "recovery", from = "*_lmcdc_rst*", to = "*s_q*" },
+]
+
+[cases.expect_failed_checks.diamond_synplify]
+"gsr:not_used" = 'gsrs=1 inferred=inst_dut/inst_sync/s_rst_n'
+"timing:timed:recovery" = 'timed_paths=0'
+
+[cases.expect_failed_checks.diamond_lse]
+"gsr:not_used" = 'gsrs=1 inferred=s_rst_n'
+"timing:timed:recovery" = 'timed_paths=0'
 
 # ---------------------------------------------------------------------------
 # Negative cases: each declares the complete set of checks expected to fail

@@ -180,6 +180,10 @@ REAL_OUTCOMES = [
         "constraints:not_overridden": "overridden=0 rows=",
         "constraints:not_ignored": "ignored=set_false_path -to [get_registers {*s_din_meta[0]}]",
     }),
+    ("cdc_reset_fanout_gsr_default", DIAMOND_SYNPLIFY, {
+        rv.GSR_CHECK: "gsrs=1 inferred=inst_dut/inst_sync/s_rst_n",
+        "timing:timed:recovery": "timed_paths=0",
+    }),
     ("neg_lfsr_registers_warning", QUARTUS, {
         "registers": "expected=8 found=16",
         "no_warnings": "warnings=4 allowed=0 ids=10492,10492,10492,10631 first=Warning (10492): VHDL Process Statement warning",
@@ -1765,6 +1769,36 @@ class QuartusNetDelayTest(unittest.TestCase):
             self.assertTrue(rv.net_delay_check(path, self.LOG)[1].startswith("LM_ERROR"))
         with self.assertRaisesRegex(ValueError, "without a bound"):
             rv.net_delay_expected(["set_net_delay -max x"])
+
+
+class DiamondGsrTest(unittest.TestCase):
+    """GSR use in the Map report of a design with a reset synchronizer."""
+
+    SUMMARY = "Design Summary\n   Number of registers:     66 out of 24879 (0%)\n   Number of GSRs:  {n} out of 1 (0%)\n"
+    SYNPLIFY = (
+        "GSR Usage\n---------\n\nGSR Component:\n   The local reset signal 'inst_dut/inst_sync/s_rst_n' of the design has been\n"
+        "        inferred as Global Set Reset (GSR). The reset signal used for GSR\n        control is 'inst_dut/inst_sync/s_rst_n'.\n"
+    )
+    LSE = (
+        "GSR Usage\n---------\n\nGSR Component:\n   The Global Set Reset (GSR) resource has been used to implement a global reset\n"
+        "        of the design. The reset signal used for GSR control is 's_rst_n'.\n"
+    )
+
+    def test_map_reports(self) -> None:
+        self.assertEqual(rv.diamond_gsr_check(self.SUMMARY.format(n=0), ""), (True, "gsrs=0 inferred="))
+        self.assertEqual(
+            rv.diamond_gsr_check(self.SUMMARY.format(n=1) + self.SYNPLIFY, ""), (False, "gsrs=1 inferred=inst_dut/inst_sync/s_rst_n")
+        )
+        self.assertEqual(rv.diamond_gsr_check(self.SUMMARY.format(n=1) + self.LSE, ""), (False, "gsrs=1 inferred=s_rst_n"))
+        self.assertTrue(rv.diamond_gsr_check("Design Summary\n", "")[1].startswith("LM_ERROR"))
+        self.assertEqual(rv.diamond_gsr_check("", "LM_ERROR: x"), (False, "LM_ERROR: x"))
+
+    def test_cases_with_a_reset_synchronizer(self) -> None:
+        for name in ("cdc_reset", "cdc_reset_fanout", "diamond_rst_default", "cdc_collision"):
+            self.assertTrue(rv.has_reset_synchronizer(CASES[name]), name)
+            self.assertIn(rv.GSR_CHECK, rv.expected_check_names(CASES[name], "diamond"))
+        self.assertFalse(rv.has_reset_synchronizer(CASES["cdc_bits"]))
+        self.assertNotIn(rv.GSR_CHECK, rv.expected_check_names(CASES["cdc_reset"], "vivado"))
 
 
 class ClockLinesTest(unittest.TestCase):

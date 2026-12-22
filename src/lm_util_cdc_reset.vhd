@@ -20,6 +20,11 @@
 --  hold it for Vivado, Quartus and Libero; Diamond needs no preference with
 --  BLOCK ASYNCPATHS in the project LPF (see the files for related clocks).
 --
+--  Lattice Diamond: GSR inference must be off (strategy map_infer_gsr =
+--  False, lse_force_gsr = No, syn_force_gsr = False). Otherwise Map may
+--  move arst_i or rst_n_o onto the global set/reset network, which TRACE
+--  does not time.
+--
 --  Stages: 2 is the normal choice, 3 for high clock rates or tight MTBF
 --  requirements (g_stages in 2 to 8).
 --
