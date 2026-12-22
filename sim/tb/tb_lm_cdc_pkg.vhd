@@ -56,7 +56,8 @@ package tb_lm_cdc_pkg is
   procedure p_rand_time(variable rng : inout t_lm_rng; lo, hi : time; variable value : out time);
 
   -- random clock: period in [period_lo, period_hi], phase in [0, period),
-  -- jitter up to jitter_pct percent of the half period
+  -- jitter up to jitter_pct percent of the half period, rounded down to
+  -- whole picoseconds
   procedure p_rand_clk(
     variable rng       : inout t_lm_rng;
     period_lo          : time;
@@ -141,7 +142,9 @@ package body tb_lm_cdc_pkg is
     p_rand_time(rng, 0 ps, v_period - 1 ps, v_phase);
     clk.period := v_period;
     clk.phase  := v_phase;
-    clk.jitter := ((v_period / 2) * jitter_pct) / 100;
+    -- whole picoseconds, like every random time: the half periods and the
+    -- bounds of f_period_min and f_period_max are then exact
+    clk.jitter := (((v_period / 2 ps) * jitter_pct) / 100) * 1 ps;
   end procedure p_rand_clk;
 
   function f_period_min(clk : t_lm_clk) return time is
