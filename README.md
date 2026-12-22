@@ -94,8 +94,10 @@ The generics have no defaults. For `g_stages` (2 to 8), 2 is the normal
 choice; use 3 for clock rates near the device limit or a tight MTBF
 requirement: each extra stage adds a full destination period of settling
 time to the metastability resolution, at the cost of one more cycle of
-latency. The synchronizer stages have no reset; they settle within
-`g_stages` edges of a running clock.
+latency. The data synchronizer stages (`_lmcdc_s1`, `_lmcdc_sn`) have no
+reset; they settle within `g_stages` edges of a running clock. The stages
+of `lm_util_cdc_reset` (`_lmcdc_rst`) are cleared asynchronously by its
+reset input.
 
 ### `lm_util_cdc_bits`
 

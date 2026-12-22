@@ -41,11 +41,14 @@ units copied at different commits uses one file per vendor, the newest.
   false path to the clear or preset pins of the `_lmcdc_rst` stages, never
   from their outputs, so the paths between the stages and the recovery and
   removal paths from the last stage stay timed.
-- **Launch registers (R154).** The first stage and the capture register are
-  driven directly by a launch register of the source domain, named
-  `s_<name>_lmcdc_src` and carrying the attributes of that role, or, for an
-  asynchronous signal from outside the FPGA, by an input pin. A first stage
-  driven by an input pin gets no delay constraint: the pin has no clock.
+- **Launch registers (R154).** The first stage (`_lmcdc_s1`) and the
+  capture register (`_lmcdc_dst`) are driven directly by a launch register
+  of the source domain, named `s_<name>_lmcdc_src` and carrying the
+  attributes of that role. Only a first stage may instead be driven
+  directly by an input pin, for an asynchronous signal from outside the
+  FPGA; it gets no delay requirement, since the pin has no clock. The
+  asynchronous reset input of a reset synchronizer is not a launch: it may
+  come from a pad or from a register of any domain.
 
 ## Roles of each unit
 

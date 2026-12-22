@@ -9,8 +9,8 @@
 - `lm_util_cdc_reset`: reset synchronizer with asynchronous assertion and
   synchronous release (`g_stages`, `g_arst_lvl`; output `rst_n_o`).
 - Both units are self-contained (no dependency on other lm_util units),
-  have no generic defaults, accept `g_stages` from 2 to 8 and leave their
-  synchronizer stages without reset. Their registers carry the reserved
+  have no generic defaults and accept `g_stages` from 2 to 8; the data
+  synchronizer stages (`_lmcdc_s1`, `_lmcdc_sn`) have no reset. Their registers carry the reserved
   name tokens `_lmcdc_s1`, `_lmcdc_sn` and `_lmcdc_rst` and one attribute
   block for every supported synthesis tool, including `syn_useioff = false`
   so that no stage is packed into an I/O register.

@@ -11,8 +11,9 @@
 --  Use it for levels, quasi-static flags and slow single-bit signals only.
 --  The bits are synchronized independently: when several bits change
 --  together, the output may show them changing on different clk_dst_i
---  edges, so a bus or a counter needs lm_util_cdc_gray or
---  lm_util_cdc_handshake instead. A level must stay stable for at least
+--  edges, so a bus or a counter needs a Gray-code or handshake crossing
+--  instead (lm_util_cdc_gray and lm_util_cdc_handshake are planned, not yet
+--  in lm_util). A level must stay stable for at least
 --  two clk_dst_i periods to be seen.
 --
 --  Latency: g_stages clk_dst_i edges after the input changes, one more
