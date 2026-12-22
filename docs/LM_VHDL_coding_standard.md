@@ -113,7 +113,7 @@ constraint file per vendor keeps covering every crossing. They apply to the
   | `_lmcdc_dst` | Multi-bit capture register in the destination domain, loaded with an enable from a synchronized control. |
   | `_lmcdc_rst` | Reset-synchronizer stages: their asynchronous clear or preset comes from another domain or a pad. |
 
-  No other signal of a design that uses the CDC constraint files may contain `_lmcdc_`.
+  `_lmcdc_` is reserved: a token signal contains it exactly once, and no other identifier of a design that uses the CDC constraint files contains it, whatever its kind (signal, port, constant, type, instance, label, process, generate, entity, architecture, package or library). The constraint files select by these names, so an instance or wrapper named `inst_lmcdc_rst` would put its own registers into a selection. `tools/check_cdc_attrs.py` checks every file of `src/`.
 * **R151** Copying and renaming a CDC unit changes only library, entity, file, architecture and instance names. Token signals keep their names, roles and attributes. Token registers are plain signals (`std_logic`, `std_logic_vector` or an array of `std_logic_vector`), never record fields or ports.
 * **R152** Every token register carries the complete attribute set of its role, written in the source as VHDL attributes; each tool reads the ones it knows and ignores the others. The declarations are the same in every unit and `tools/check_cdc_attrs.py` checks in CI that every token signal of `src/lm_util_cdc_*.vhd` has exactly the set of its role:
 

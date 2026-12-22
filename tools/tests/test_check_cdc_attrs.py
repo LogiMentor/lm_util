@@ -109,6 +109,54 @@ class CheckCdcAttrsTest(unittest.TestCase):
     def test_no_units(self) -> None:
         self.assertEqual(cca.check_files([]), ["no lm_util_cdc_* unit found"])
 
+    def test_exactly_one_token_per_identifier(self) -> None:
+        text = self.bits.replace("s_data_lmcdc_sn", "s_data_lmcdc_src_lmcdc_sn")
+        self.assertIn("unit.vhd: 's_data_lmcdc_src_lmcdc_sn' contains more than one reserved _lmcdc_ token", errors_of(text))
+
+    def test_token_reserved_in_labels_and_instances(self) -> None:
+        text = self.replaced("  gen_sync : if", "  gen_lmcdc_s1 : if")
+        text = text.replace("end generate gen_sync;", "end generate gen_lmcdc_s1;")
+        self.assertIn("unit.vhd: 'gen_lmcdc_s1' is not a signal named s_<name>_lmcdc_<s1|sn|src|dst|rst>", errors_of(text))
+
+    def test_multi_target_specifications_are_parsed(self) -> None:
+        # one specification for both stage signals is the same as two
+        text = self.replaced('  attribute async_reg of s_data_lmcdc_s1          : signal is "TRUE";\n', "")
+        text = self.replaced('  attribute async_reg of s_data_lmcdc_sn          : signal is "TRUE";\n',
+                             '  attribute async_reg of s_data_lmcdc_s1, s_data_lmcdc_sn : signal is "TRUE";\n', text)
+        self.assertEqual(errors_of(text), [])
+        # a non-token signal in the list is still rejected
+        wrong = text.replace("of s_data_lmcdc_s1, s_data_lmcdc_sn :", "of s_data_lmcdc_s1, s_data_lmcdc_sn, s_other :")
+        self.assertEqual(errors_of(wrong), ["unit.vhd: attribute async_reg is set on 's_other', which is not an _lmcdc_ signal"])
+        # and a duplicate through the list too
+        twice = self.replaced('  attribute async_reg of s_data_lmcdc_sn          : signal is "TRUE";\n',
+                              '  attribute async_reg of s_data_lmcdc_sn, s_data_lmcdc_s1 : signal is "TRUE";\n')
+        self.assertIn("unit.vhd: attribute async_reg is set twice on s_data_lmcdc_s1", errors_of(twice))
+
+    def test_all_and_others_are_rejected(self) -> None:
+        for target in ("all", "others"):
+            with self.subTest(target=target):
+                text = self.replaced("begin\n\n  assert g_width", f'  attribute syn_keep_x of {target} : signal is true;\nbegin\n\n  assert g_width')
+                self.assertEqual(errors_of(text), [])  # an attribute the block does not declare is not checked
+                text = self.replaced("begin\n\n  assert g_width", f'  attribute keep of {target} : signal is "TRUE";\nbegin\n\n  assert g_width')
+                self.assertEqual(
+                    errors_of(text),
+                    [f"unit.vhd: attribute keep is set on '{target}': name every _lmcdc_ signal, never all or others"],
+                )
+
+    def test_reserved_token_outside_the_units(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            unit = Path(tmp) / "lm_util_cdc_bits.vhd"
+            other = Path(tmp) / "lm_util_other.vhd"
+            unit.write_text(self.bits, encoding="utf-8")
+            other.write_text("-- s_x_lmcdc_s1 in a comment is fine\narchitecture rtl of x is\n  signal s_q_lmcdc_rst : std_logic;\nbegin\n  inst_lmcdc_rst_wrap : entity work.y;\nend rtl;\n", encoding="utf-8")
+            self.assertEqual(
+                cca.check_files([unit, other]),
+                [
+                    "lm_util_other.vhd: 'inst_lmcdc_rst_wrap' uses the reserved token _lmcdc_ outside an lm_util_cdc_* unit (R150)",
+                    "lm_util_other.vhd: 's_q_lmcdc_rst' uses the reserved token _lmcdc_ outside an lm_util_cdc_* unit (R150)",
+                ],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,12 +5,15 @@
 Every unit must contain the same attribute declaration block, between the
 lines "-- lmcdc attribute declarations: begin" and "-- lmcdc attribute
 declarations: end". Every identifier that contains "_lmcdc_" must be a
-signal named s_<name>_lmcdc_<role> with a known role, and every such signal
-must carry exactly the attribute set of its role, with the exact values.
-Nothing else may carry an attribute that the block declares.
+signal named s_<name>_lmcdc_<role> with a known role and exactly one
+token, and every such signal must carry exactly the attribute set of its
+role, with the exact values. Nothing else may carry an attribute that the
+block declares; an attribute specification may name several signals, but
+never "all" or "others". The other VHDL files of src/ may not contain the
+reserved token "_lmcdc_" in any identifier (rule R150).
 
 Usage: python tools/check_cdc_attrs.py [FILE ...]
-(default: src/lm_util_cdc_*.vhd)
+(default: src/*.vhd; files named lm_util_cdc_*.vhd are CDC units)
 """
 
 from __future__ import annotations
@@ -21,7 +24,8 @@ from pathlib import Path
 
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
-DEFAULT_GLOB = "src/lm_util_cdc_*.vhd"
+DEFAULT_GLOB = "src/*.vhd"
+UNIT_GLOB = "lm_util_cdc_*.vhd"
 
 BLOCK_BEGIN = "-- lmcdc attribute declarations: begin"
 BLOCK_END = "-- lmcdc attribute declarations: end"
@@ -66,7 +70,9 @@ TOKEN = re.compile(r"(?i)\w*_lmcdc_\w*")
 TOKEN_SIGNAL = re.compile(r"s_\w+_lmcdc_(s1|sn|src|dst|rst)")
 SIGNAL_DECL = re.compile(r"(?is)\bsignal\s+([\w\s,]+?)\s*:")
 ATTRIBUTE_DECL = re.compile(r"(?is)\battribute\s+(\w+)\s*:\s*(\w+)\s*;")
-ATTRIBUTE_SPEC = re.compile(r'(?is)\battribute\s+(\w+)\s+of\s+(\w+)\s*:\s*(\w+)\s+is\s+((?:"[^"]*"|[^;"])*);')
+# an attribute specification: the entity name list is parsed by check_text
+ATTRIBUTE_SPEC = re.compile(r'(?is)\battribute\s+(\w+)\s+of\s+([^:;]+?)\s*:\s*(\w+)\s+is\s+((?:"[^"]*"|[^;"])*);')
+TOKEN_MARK = "_lmcdc_"
 
 
 def strip_comments(text: str) -> str:
@@ -130,22 +136,32 @@ def check_text(name: str, text: str) -> tuple[list[str], str | None]:
         signals.update(item.strip().lower() for item in names.split(",") if item.strip())
     tokens = {match.lower() for match in TOKEN.findall(code)}
     for token in sorted(tokens):
-        if not TOKEN_SIGNAL.fullmatch(token):
+        if token.count(TOKEN_MARK) != 1:
+            errors.append(f"{name}: '{token}' contains more than one reserved _lmcdc_ token")
+        elif not TOKEN_SIGNAL.fullmatch(token):
             errors.append(f"{name}: '{token}' is not a signal named s_<name>_lmcdc_<s1|sn|src|dst|rst>")
         elif token not in signals:
             errors.append(f"{name}: '{token}' is not declared as a signal (ports, records and aliases may not carry a token)")
 
     specs: dict[str, dict[str, str]] = {}
-    for attr, target, kind, value in ATTRIBUTE_SPEC.findall(code):
-        attr, target = attr.lower(), target.lower()
+    for attr, target_list, kind, value in ATTRIBUTE_SPEC.findall(code):
+        attr = attr.lower()
         if attr not in DECLARATIONS:
             continue
-        if kind.lower() != "signal" or target not in tokens:
-            errors.append(f"{name}: attribute {attr} is set on '{target}', which is not an _lmcdc_ signal")
+        targets = [item.strip().lower() for item in target_list.split(",")]
+        if any(target in ("all", "others") for target in targets):
+            errors.append(f"{name}: attribute {attr} is set on '{target_list.strip()}': name every _lmcdc_ signal, never all or others")
             continue
-        if attr in specs.setdefault(target, {}):
-            errors.append(f"{name}: attribute {attr} is set twice on {target}")
-        specs[target][attr] = attribute_value(value)
+        for target in targets:
+            if not re.fullmatch(r"\w+", target):
+                errors.append(f"{name}: attribute {attr} has an entity name that is not a simple name: '{target}'")
+                continue
+            if kind.lower() != "signal" or target not in tokens:
+                errors.append(f"{name}: attribute {attr} is set on '{target}', which is not an _lmcdc_ signal")
+                continue
+            if attr in specs.setdefault(target, {}):
+                errors.append(f"{name}: attribute {attr} is set twice on {target}")
+            specs[target][attr] = attribute_value(value)
 
     for token in sorted(tokens):
         role = TOKEN_SIGNAL.fullmatch(token)
@@ -163,13 +179,27 @@ def check_text(name: str, text: str) -> tuple[list[str], str | None]:
     return errors, block
 
 
+def check_other_text(name: str, text: str) -> list[str]:
+    """Errors of a VHDL file that is not a CDC unit: no identifier may contain the reserved token."""
+    found = sorted({match.lower() for match in TOKEN.findall(strip_comments(text))})
+    return [f"{name}: '{token}' uses the reserved token _lmcdc_ outside an lm_util_cdc_* unit (R150)" for token in found]
+
+
+def is_unit(path: Path) -> bool:
+    return path.match(UNIT_GLOB)
+
+
 def check_files(paths: list[Path]) -> list[str]:
     errors: list[str] = []
-    if not paths:
+    units = [path for path in paths if is_unit(path)]
+    if not units:
         return ["no lm_util_cdc_* unit found"]
     blocks: dict[str, list[str]] = {}
     for path in paths:
         name = path.name
+        if not is_unit(path):
+            errors.extend(check_other_text(name, path.read_text(encoding="utf-8")))
+            continue
         file_errors, block = check_text(name, path.read_text(encoding="utf-8"))
         errors.extend(file_errors)
         if block is not None:
@@ -187,7 +217,8 @@ def main(argv: list[str]) -> int:
         print(f"ERROR: {error}")
     if errors:
         return 1
-    print(f"CDC attributes are consistent in {len(paths)} unit(s): {', '.join(path.name for path in paths)}")
+    units = [path.name for path in paths if is_unit(path)]
+    print(f"CDC attributes are consistent in {len(units)} unit(s): {', '.join(units)}; {len(paths) - len(units)} other file(s) without _lmcdc_")
     return 0
 
 
