@@ -902,6 +902,45 @@ timing_timed = [
 ]
 preference_checks = [{ label = "block_from_source", preference = "BLOCK PATH FROM CELL \"*s_a_q*\" TO CELL \"*_lmcdc_rst*\";", scored = "positive" }]
 
+[[cases]]
+name = "cdc_collision"
+entity = "lm_synth_cdc_collision"
+category = "cdc"
+description = "Renamed wrapper that breaks R150: ordinary registers with an asynchronous pin reset inside instances labelled inst_wrap_lmcdc_rst and inst_wrap_lmcdc_s1, next to one lm_util_cdc_reset and one lm_util_cdc_bits. The procedural files match the token in the register leaf only: they constrain the two reset stages and the one bit crossing, exactly as without the wrappers, and the chain checks count only the unit registers."
+tags = ["cdc", "constraints", "cdc-bits", "cdc-reset"]
+tools = ["vivado", "quartus"]
+extra_files = ["tools/synth/fixtures/lm_synth_cdc_collision.vhd"]
+ports = [
+  "clk_a_i : in std_logic",
+  "clk_b_i : in std_logic",
+  "arst_n_i : in std_logic",
+  "din_a_i : in std_logic",
+  "din_b_i : in std_logic",
+  "bit_b_o : out std_logic",
+  "rst_n_o : out std_logic",
+  "q_rst_o : out std_logic",
+  "q_s1_o : out std_logic",
+]
+clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
+chains = [
+  { label = "bit", signals = ["s_data_lmcdc_s1", "s_data_lmcdc_sn"], registers = 2 },
+  { label = "rst", signals = ["s_rst_lmcdc_rst"], registers = 2 },
+]
+constraint_files = true
+constraint_roles = ["s1", "rst"]
+
+[cases.constraint_log]
+vivado = [
+  "set_max_delay -datapath_only 7.300 clk_clk_a_i->clk_clk_b_i from=1 to=1 group=inst_dut/inst_bits/gen_sync.s_data_lmcdc_s1",
+  "set_false_path to=2",
+]
+quartus = [
+  "set_max_delay 7.300 clk_clk_a_i->clk_clk_b_i from=1 to=1 group=lm_synth_cdc_collision:inst_dut|lm_util_cdc_bits:inst_bits|s_data_lmcdc_s1",
+  "set_min_delay 0.000 clk_clk_a_i->clk_clk_b_i from=1 to=1 group=lm_synth_cdc_collision:inst_dut|lm_util_cdc_bits:inst_bits|s_data_lmcdc_s1",
+  "set_net_delay -max 7.300 clk_clk_a_i->clk_clk_b_i from=1 to=1 group=lm_synth_cdc_collision:inst_dut|lm_util_cdc_bits:inst_bits|s_data_lmcdc_s1",
+  "set_false_path to=2",
+]
+
 # ---------------------------------------------------------------------------
 # Negative cases: each declares the complete set of checks expected to fail
 # (expect_failed_checks), each with a regex that its whole detail must
