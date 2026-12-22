@@ -127,10 +127,14 @@ no-port design.
 ## Verified On
 
 Only the five reference targets below have been run, on the LogiMentor
-reference workstation (Linux 6.8), in one full campaign on 2026-12-21
-with the current runner and cases. Every case of `cases.toml` passed on
-each of them on the first run: no individual case needed a rerun or a
-retry.
+reference workstation (Linux 6.8), on 2026-12-22 with the current runner
+and cases. Vivado and both Diamond targets come from one full campaign;
+in that campaign two negative report cases failed on Quartus and Libero
+because their declarations lacked `chains:no_io_register`, which the
+corrupted report now also invalidates. After that fix the complete
+Quartus and Libero targets were run again. In the runs cited here every
+case of `cases.toml` passed on the first run: no individual case needed
+a rerun or a retry.
 
 Campaigns of 2026-12-20 had two `diamondc` crashes (signal 11) after Map,
 in `ncd2vdb`, on different cases; the runner fails every case whose tool
@@ -138,10 +142,10 @@ is terminated by a signal, and both cases passed when run again.
 
 | Target | Tool versions (from the logs) | Device | Cases |
 | --- | --- | --- | ---: |
-| `vivado-artix7` | Vivado v2024.1 (64-bit), SW Build 5076996 | `xc7a35tcsg324-1` | 29 |
-| `quartus-cyclonev` | Quartus Prime 25.1std.0 Build 1129 SC Lite Edition | `5CSEMA5F31C6` | 34 |
-| `diamond-ecp5-synplify` | Diamond 3.14.0.75.2, Synplify Pro V-2023.09L-2 | `LFE5U-25F-6BG381C` | 35 |
-| `diamond-ecp5-lse` | Diamond 3.14.0.75.2, LSE 3.14.0.75.2 | `LFE5U-25F-6BG381C` | 34 |
+| `vivado-artix7` | Vivado v2024.1 (64-bit), SW Build 5076996 | `xc7a35tcsg324-1` | 32 |
+| `quartus-cyclonev` | Quartus Prime 25.1std.0 Build 1129 SC Lite Edition | `5CSEMA5F31C6` | 37 |
+| `diamond-ecp5-synplify` | Diamond 3.14.0.75.2, Synplify Pro V-2023.09L-2 | `LFE5U-25F-6BG381C` | 37 |
+| `diamond-ecp5-lse` | Diamond 3.14.0.75.2, LSE 3.14.0.75.2 | `LFE5U-25F-6BG381C` | 36 |
 | `libero-polarfire` | Libero SoC 2026.1.0.17, Synplify Pro Y-2026.03M | `MPF100T-FCG484-1` | 26 |
 
 The other targets of `local.example.toml` (`vivado-ultrascale`,
