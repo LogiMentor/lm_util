@@ -135,16 +135,14 @@ no-port design.
 ## Verified On
 
 Only the five reference targets below have been run, on the LogiMentor
-reference workstation (Linux 6.8), on 2026-12-22 with the current runner
-and cases. Vivado and both Diamond targets come from one full campaign;
-in that campaign two negative report cases failed on Quartus and Libero
-because their declarations lacked `chains:no_io_register`, which the
-corrupted report now also invalidates. After that fix the complete
-Quartus and Libero targets were run again. In the runs cited here every
-case of `cases.toml` passed on the first run: no individual case needed
-a rerun or a retry.
+reference workstation (Linux 6.8), in one complete campaign on 2026-12-23
+at commit `12cb2b4` from a clean tree (`summary.json`: `source_clean` and
+`citable` true on every target). Every case of `cases.toml` passed on each
+target on the first run: no individual case needed a rerun or a retry.
+The commit that records this section changes only this file.
 
-Campaigns of 2026-12-20 had two `diamondc` crashes (signal 11) after Map,
+Known tool behaviour, not part of the cited campaign: earlier campaigns of
+2026-12-20 had two `diamondc` crashes (signal 11) after Map,
 in `ncd2vdb`, on different cases; the runner fails every case whose tool
 is terminated by a signal, and both cases passed when run again.
 
