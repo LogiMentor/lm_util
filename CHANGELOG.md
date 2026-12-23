@@ -72,7 +72,10 @@
     `set_max_skew` is reported;
   - each target can set up its own tool environment (`env_script`,
     `env_unset`, `env`); every result records the host and the tool
-    versions read from its logs;
+    versions read from its logs; `summary.json` and `summary.md` record the
+    source commit, whether the tree was clean before the first case and
+    after the last one, and whether the campaign may be cited in "Verified
+    on" (only a clean, complete, uninterrupted run that is not a dry run);
   - warnings that a tool emits for the attributes of another tool can be
     allowed per tool (`[allowed_warnings]` in `cases.toml`);
   - a case declares the complete set of checks expected to fail

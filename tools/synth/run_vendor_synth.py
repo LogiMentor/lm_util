@@ -4321,14 +4321,80 @@ def markdown_cell(value: Any) -> str:
     return str(value).replace("|", "\\|").replace("\n", " ")
 
 
-def write_summary(out_root: Path, results: list[dict[str, Any]]) -> None:
-    out_root.mkdir(parents=True, exist_ok=True)
-    (out_root / "summary.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+def source_state(root: Path = REPO_ROOT) -> dict[str, Any]:
+    """The commit of the runner's checkout and whether its tree is clean (no change, no untracked file)."""
+    try:
+        commit = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--verify", "HEAD"], capture_output=True, text=True, check=True, timeout=60
+        ).stdout.strip()
+        status = subprocess.run(
+            ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True, check=True, timeout=60
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {"commit": "", "clean": False, "changes": None}
+    changes = [line for line in status.splitlines() if line.strip()]
+    return {"commit": commit, "clean": not changes, "changes": len(changes)}
 
+
+def campaign_record(start: dict[str, Any], end: dict[str, Any], **run: Any) -> dict[str, Any]:
+    """Provenance of a campaign, and whether "Verified on" may cite it.
+
+    A campaign is citable only when it ran the tracked case file at one
+    commit from a clean tree (checked before the first case and after the
+    last one), on every case, with the normal evaluation, without
+    interruption, and not as a dry run.
+    """
+    reasons = []
+    if not start["commit"]:
+        reasons.append("the source is not a Git checkout")
+    elif start["commit"] != end["commit"]:
+        reasons.append("the commit changed during the campaign")
+    if start["commit"] and not (start["clean"] and end["clean"]):
+        reasons.append("the tree had uncommitted or untracked changes")
+    if run.get("dry_run"):
+        reasons.append("dry run")
+    if run.get("cases_file") != DEFAULT_CASES.resolve():
+        reasons.append("a cases file other than tools/synth/cases.toml")
+    if run.get("selection"):
+        reasons.append("a case selection (--case or --tag)")
+    if run.get("ignore_expected"):
+        reasons.append("--ignore-expected-failures")
+    if run.get("interrupted"):
+        reasons.append("interrupted")
+    return {
+        "host": host_name(),
+        "platform": f"{platform.system()} {platform.release()}",
+        "source_commit": start["commit"],
+        "source_commit_at_end": end["commit"],
+        "source_clean": bool(start["commit"]) and start["clean"] and end["clean"],
+        "source_changes": start["changes"] if start["changes"] is not None else None,
+        "citable": not reasons,
+        "not_citable_because": reasons,
+    }
+
+
+def write_summary(out_root: Path, results: list[dict[str, Any]], campaign: dict[str, Any] | None = None) -> None:
+    out_root.mkdir(parents=True, exist_ok=True)
+    if campaign is None:
+        campaign = campaign_record(*(2 * [source_state()]), dry_run=True)
+    (out_root / "summary.json").write_text(json.dumps({"campaign": campaign, "results": results}, indent=2), encoding="utf-8")
+
+    if campaign["source_commit"]:
+        tree = "clean tree" if campaign["source_clean"] else f"tree with changes ({campaign['source_changes']} at the start)"
+        source = f"commit {campaign['source_commit']}, {tree}"
+        if campaign["source_commit_at_end"] != campaign["source_commit"]:
+            source += f"; commit {campaign['source_commit_at_end'] or 'unknown'} at the end"
+    else:
+        source = "not a Git checkout"
+    citable = "yes" if campaign["citable"] else "no (" + "; ".join(campaign["not_citable_because"]) + ")"
     lines = [
         "# Vendor Synthesis Summary",
         "",
-        f"Host: {host_name()} ({platform.system()} {platform.release()})",
+        f"Host: {campaign['host']} ({campaign['platform']})",
+        "",
+        f"Source: {source}",
+        "",
+        f'Citable in "Verified on": {citable}',
         "",
         "## Tool versions",
         "",
@@ -4450,6 +4516,7 @@ def main() -> int:
 
     run_cfg = config.get("run", {})
     out_root = campaign_directory(rel_to_repo(args.out or run_cfg.get("output_dir", "vendor_synth_out")))
+    start_state = source_state()
     sources = source_files(cases_data)
     install_signal_handlers()
 
@@ -4471,8 +4538,18 @@ def main() -> int:
         interrupted = str(exc) or "interrupted"
         print(f"Campaign stopped: {interrupted}")
 
-    write_summary(out_root, results)
+    campaign = campaign_record(
+        start_state,
+        source_state(),
+        dry_run=args.dry_run,
+        cases_file=rel_to_repo(args.cases).resolve(),
+        selection=bool(args.case or args.tag),
+        ignore_expected=args.ignore_expected_failures,
+        interrupted=interrupted,
+    )
+    write_summary(out_root, results, campaign)
     print(f"Summary: {out_root / 'summary.md'}")
+    print(f'Source: {campaign["source_commit"] or "unknown"}; citable in "Verified on": ' + ("yes" if campaign["citable"] else "no, " + "; ".join(campaign["not_citable_because"])))
     if interrupted:
         return 1
     return 0 if all(item["status"] in {"passed", "planned", "skipped", "review"} for item in results) else 1

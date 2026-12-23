@@ -92,8 +92,16 @@ strategy settings (`prj_strgy set_value`), and a case can add its own with
 
 Every result records the host name and the exact tool versions read from
 the logs of the case (`host` and `tool_version` in `summary.json`), and
-`summary.md` starts with the host and a table of the tool versions per
-target. These results stay local (`vendor_synth_out/` is ignored by Git):
+`summary.md` starts with the host, the source and a table of the tool
+versions per target. `summary.json` holds a `campaign` record and the
+`results`. The record gives the commit of the checkout (`source_commit`,
+read before the first case and again after the last one) and whether the
+tree was clean both times (`source_clean`: no change and no untracked
+file). `citable` is true only for a campaign that ran the tracked
+`cases.toml` at one commit from a clean tree, on every case, with the
+normal evaluation, without interruption and not as a dry run;
+`not_citable_because` lists the reasons otherwise. Only a citable campaign
+may be cited in "Verified on". These results stay local (`vendor_synth_out/` is ignored by Git):
 machine host names must not appear in the repository, so a result copied
 into a committed file names the machine with a generic label, such as
 "LogiMentor reference workstation".

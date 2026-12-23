@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import json
 import os
 import shlex
 import signal
@@ -1900,6 +1901,78 @@ class QuartusNetDelayTest(unittest.TestCase):
         ):
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 rv.validate_expectations("x", options)
+
+
+class ProvenanceTest(unittest.TestCase):
+    """Source commit, clean tree and citability of a campaign."""
+
+    @staticmethod
+    def git(repo: Path, *args: str) -> None:
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], check=True, capture_output=True)
+
+    def run_options(self, **changes: object) -> dict:
+        return {"dry_run": False, "cases_file": rv.DEFAULT_CASES.resolve(), "selection": False, "ignore_expected": False, "interrupted": "", **changes}
+
+    def test_source_state_of_a_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            self.assertEqual(rv.source_state(repo), {"commit": "", "clean": False, "changes": None})
+            self.git(repo, "init", "-q")
+            (repo / "a.txt").write_text("a\n")
+            self.git(repo, "add", "a.txt")
+            self.git(repo, "commit", "-q", "-m", "a")
+            state = rv.source_state(repo)
+            self.assertRegex(state["commit"], r"^[0-9a-f]{40}$")
+            self.assertTrue(state["clean"])
+            (repo / "b.txt").write_text("b\n")
+            self.assertEqual(rv.source_state(repo)["changes"], 1)
+            self.assertFalse(rv.source_state(repo)["clean"])
+            (repo / "b.txt").unlink()
+            (repo / "a.txt").write_text("changed\n")
+            self.assertFalse(rv.source_state(repo)["clean"])
+
+    def test_only_a_clean_complete_run_is_citable(self) -> None:
+        clean = {"commit": "c" * 40, "clean": True, "changes": 0}
+        record = rv.campaign_record(clean, clean, **self.run_options())
+        self.assertTrue(record["citable"])
+        self.assertEqual(record["source_commit"], "c" * 40)
+        self.assertTrue(record["source_clean"])
+        dirty = {"commit": "c" * 40, "clean": False, "changes": 2}
+        moved = {"commit": "d" * 40, "clean": True, "changes": 0}
+        cases = [
+            ((dirty, clean), {}, "the tree had uncommitted or untracked changes"),
+            ((clean, dirty), {}, "the tree had uncommitted or untracked changes"),
+            ((clean, moved), {}, "the commit changed during the campaign"),
+            (({"commit": "", "clean": False, "changes": None},) * 2, {}, "the source is not a Git checkout"),
+            ((clean, clean), {"dry_run": True}, "dry run"),
+            ((clean, clean), {"selection": True}, "a case selection (--case or --tag)"),
+            ((clean, clean), {"ignore_expected": True}, "--ignore-expected-failures"),
+            ((clean, clean), {"interrupted": "SIGTERM"}, "interrupted"),
+            ((clean, clean), {"cases_file": Path("/x/cases.toml")}, "a cases file other than tools/synth/cases.toml"),
+        ]
+        for states, changes, reason in cases:
+            with self.subTest(reason=reason):
+                record = rv.campaign_record(*states, **self.run_options(**changes))
+                self.assertFalse(record["citable"])
+                self.assertEqual(record["not_citable_because"], [reason])
+
+    def test_summary_records_the_source_and_the_citability(self) -> None:
+        clean = {"commit": "c" * 40, "clean": True, "changes": 0}
+        dirty = {"commit": "c" * 40, "clean": False, "changes": 3}
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            rv.write_summary(out, [], rv.campaign_record(clean, clean, **self.run_options()))
+            data = json.loads((out / "summary.json").read_text())
+            self.assertEqual(data["results"], [])
+            self.assertEqual((data["campaign"]["source_commit"], data["campaign"]["source_clean"], data["campaign"]["citable"]), ("c" * 40, True, True))
+            text = (out / "summary.md").read_text()
+            self.assertIn(f"Source: commit {'c' * 40}, clean tree", text)
+            self.assertIn('Citable in "Verified on": yes', text)
+            rv.write_summary(out, [], rv.campaign_record(dirty, clean, **self.run_options()))
+            text = (out / "summary.md").read_text()
+            self.assertIn("tree with changes (3 at the start)", text)
+            self.assertIn('Citable in "Verified on": no (the tree had uncommitted or untracked changes)', text)
+            self.assertFalse(json.loads((out / "summary.json").read_text())["campaign"]["citable"])
 
 
 class DiamondGsrTest(unittest.TestCase):
