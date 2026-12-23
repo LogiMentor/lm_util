@@ -2788,12 +2788,20 @@ def smarttime_endpoint_check(text: str, expected: list[str], bound: float) -> tu
     return endpoint_detail(found, expected, bad)
 
 
-def smarttime_input_rows(text: str) -> tuple[dict[str, dict[str, str]], str]:
-    """{analysis: {_lmcdc_ pin: required}} of the input-pin paths in the list_paths dump ('' when N/C)."""
+InputEntries = dict[str, list[tuple[str, str]]]
+
+
+def not_constrained(value: str) -> bool:
+    """A required time or slack that SmartTime leaves empty or reports as N/C."""
+    return value.strip() in ("", "N/C")
+
+
+def smarttime_input_rows(text: str) -> tuple[dict[str, InputEntries], str]:
+    """{analysis: {_lmcdc_ pin: [(required, slack) of every row]}} of the input-pin paths in the list_paths dump."""
     blocks = re.split(r"^=== ", text, flags=re.MULTILINE)
     if len(blocks) < 2 or blocks[-1].strip() != "end":
         return {}, f"LM_ERROR: SmartTime input path listing {SMARTTIME_INPUT_PATHS} is not complete"
-    found: dict[str, dict[str, str]] = {"max": {}, "min": {}}
+    found: dict[str, InputEntries] = {"max": {}, "min": {}}
     seen: set[tuple[str, str]] = set()
     for block in blocks[1:-1]:
         head, _, body = block.partition("\n")
@@ -2821,27 +2829,30 @@ def smarttime_input_rows(text: str) -> tuple[dict[str, dict[str, str]], str]:
                 continue
             if "/" in source or ":" in source:
                 return {}, f"LM_ERROR: input path listing of {fields[1]} has a path that does not start at a pin: {row[:200]}"
-            required, slack = cells[header.index("Required (ns)")], cells[header.index("Slack (ns)")]
-            # N/C: no requirement, so no required time and no slack
-            found[analysis][destination] = required if required or slack else ""
+            # every row is kept: one constrained row among N/C rows fails the pin
+            found[analysis].setdefault(destination, []).append((cells[header.index("Required (ns)")], cells[header.index("Slack (ns)")]))
     return found, ""
 
 
-def timing_report_input_requirements(text: str) -> tuple[dict[str, str], str]:
-    """{_lmcdc_ pin: required} of the External Setup paths in the SmartTime max timing report ('' when N/C)."""
+def timing_report_input_requirements(text: str) -> tuple[InputEntries, str]:
+    """{_lmcdc_ pin: [(required, slack) of every path]} of the External Setup sets in the SmartTime max timing report.
+
+    A path summary without a 'Required (ns)' or 'Slack (ns)' line has none
+    (N/C).
+    """
     opened = re.findall(r"^SET (.+)$", text, flags=re.MULTILINE)
     closed = re.findall(r"^END SET (.+)$", text, flags=re.MULTILINE)
     # the report ends with the pin-to-pin set; every set is closed
     if opened != closed or not closed or closed[-1] != "Input to Output" or "External Setup" not in opened:
         return {}, "LM_ERROR: SmartTime timing report is not complete or has no External Setup set"
-    found: dict[str, str] = {}
+    found: InputEntries = {}
     for section in re.findall(r"^SET External Setup\n(.*?)^END SET External Setup$", text, flags=re.MULTILINE | re.DOTALL):
         for summary in re.findall(r"^Path \d+\n(.*?)(?=^Path \d+$|^Expanded Path \d+$|\Z)", section, flags=re.MULTILINE | re.DOTALL):
             target = re.search(r"^  To:\s+(\S+)$", summary, flags=re.MULTILINE)
             if not target or "_lmcdc_" not in target.group(1):
                 continue
-            required = re.search(r"^  Required \(ns\):\s+(\S+)$", summary, flags=re.MULTILINE)
-            found[target.group(1)] = required.group(1) if required else ""
+            values = [re.search(rf"^  {label} \(ns\):\s+(\S+)$", summary, flags=re.MULTILINE) for label in ("Required", "Slack")]
+            found.setdefault(target.group(1), []).append(tuple(value.group(1) if value else "" for value in values))  # type: ignore[arg-type]
     return found, ""
 
 
@@ -2851,8 +2862,9 @@ def smarttime_input_check(paths_text: str, timing_text: str, expected: list[str]
     An input pin may drive an _lmcdc_s1 stage directly (R154); the CDC
     template must not give that path a delay requirement. The list_paths
     rows of every case clock (external setup and hold) must reach exactly
-    the expected pins, each without a required time or a slack, and the
-    External Setup paths of the timing report must agree.
+    the expected pins, and the External Setup sets of the timing report
+    too. Every entry of a pin counts, in each source: a pin passes only if
+    all its entries have neither a required time nor a slack (N/C).
     """
     rows, error = smarttime_input_rows(paths_text)
     if error:
@@ -2862,11 +2874,17 @@ def smarttime_input_check(paths_text: str, timing_text: str, expected: list[str]
         return False, error
     want = sorted(expected)
 
-    def show(found: dict[str, str]) -> str:
-        return ",".join(f"{pin}:{required or 'N/C'}" for pin, required in sorted(found.items())) or "none"
+    def free(entry: tuple[str, str]) -> bool:
+        return all(not_constrained(value) for value in entry)
 
-    ok = all(sorted(found) == want and not any(found.values()) for found in rows.values())
-    ok = ok and sorted(report) == want and not any(report.values())
+    def show(found: InputEntries) -> str:
+        def entry(item: tuple[str, str]) -> str:
+            return "N/C" if free(item) else f"required={item[0] or 'N/C'}/slack={item[1] or 'N/C'}"
+
+        return ",".join(f"{pin}:{'+'.join(entry(item) for item in entries)}" for pin, entries in sorted(found.items())) or "none"
+
+    sources = [rows["max"], rows["min"], report]
+    ok = all(sorted(found) == want and all(free(item) for entries in found.values() for item in entries) for found in sources)
     return ok, f"max={show(rows['max'])} min={show(rows['min'])} report={show(report)} expected={','.join(want) or 'none'}"
 
 

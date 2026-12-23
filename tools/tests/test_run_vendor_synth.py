@@ -1741,11 +1741,61 @@ class EndpointCoverageTest(unittest.TestCase):
         timing = (old / "smarttime_timing.txt").read_text(encoding="utf-8")
         ok, detail = rv.smarttime_input_check(paths, timing, [pad])
         self.assertFalse(ok)
-        self.assertEqual(detail, f"max={pad}:7.300 min={pad}:0.062 report={pad}:7.300 expected={pad}")
+        self.assertEqual(
+            detail,
+            f"max={pad}:required=7.300/slack=4.359 min={pad}:required=0.062/slack=1.413 report={pad}:required=7.300/slack=4.359 expected={pad}",
+        )
         # either source alone fails: the listing with the current report, and the report with the current listing
         current = DATA / "libero"
         self.assertFalse(rv.smarttime_input_check(paths, (current / "cdc_bits_smarttime_timing.txt").read_text(encoding="utf-8"), [pad])[0])
         self.assertFalse(rv.smarttime_input_check((current / "cdc_bits_smarttime_input_paths.txt").read_text(encoding="utf-8"), timing, [pad])[0])
+
+    def test_numeric_slack_without_required_time_fails(self) -> None:
+        # the required time removed, the numeric slack kept: in the listing and in the report
+        data, old = DATA / "libero", DATA / "libero" / "defective_cdc_bits"
+        pad = "inst_dut/inst_pad/s_data_lmcdc_s1[0]:D"
+        paths = (data / "cdc_bits_smarttime_input_paths.txt").read_text(encoding="utf-8")
+        timing = (data / "cdc_bits_smarttime_timing.txt").read_text(encoding="utf-8")
+        old_paths = (old / "smarttime_input_paths.txt").read_text(encoding="utf-8")
+        old_timing = (old / "smarttime_timing.txt").read_text(encoding="utf-8")
+        row = "Path 1,bit_i,inst_dut/inst_pad/s_data_lmcdc_s1[0]:D,2.941,4.359,2.941,7.300,0.000,2.941"
+        self.assertIn(row, old_paths)
+        listing = old_paths.replace(row, row.replace(",7.300,", ",,")).replace(
+            "Path 1,bit_i,inst_dut/inst_pad/s_data_lmcdc_s1[0]:D,1.475,1.413,1.475,0.062,", "Path 1,bit_i,inst_dut/inst_pad/s_data_lmcdc_s1[0]:D,1.475,1.413,1.475,,"
+        )
+        ok, detail = rv.smarttime_input_check(listing, timing, [pad])
+        self.assertFalse(ok)
+        self.assertIn(f"max={pad}:required=N/C/slack=4.359 min={pad}:required=N/C/slack=1.413", detail)
+        start = old_timing.index("SET External Setup", old_timing.index("Clock Domain clk_clk_b_i"))
+        summary = old_timing.index("  Required (ns):           7.300\n", start)
+        report = old_timing[:summary] + old_timing[summary + len("  Required (ns):           7.300\n") :]
+        ok, detail = rv.smarttime_input_check(paths, report, [pad])
+        self.assertFalse(ok)
+        self.assertIn(f"report={pad}:required=N/C/slack=4.359", detail)
+
+    def test_constrained_entry_before_an_nc_entry_fails(self) -> None:
+        # the same pin listed twice in one source: a constrained entry, then an N/C entry
+        data, old = DATA / "libero", DATA / "libero" / "defective_cdc_bits"
+        pad = "inst_dut/inst_pad/s_data_lmcdc_s1[0]:D"
+        paths = (data / "cdc_bits_smarttime_input_paths.txt").read_text(encoding="utf-8")
+        timing = (data / "cdc_bits_smarttime_timing.txt").read_text(encoding="utf-8")
+        nc = "Path 1,bit_i,inst_dut/inst_pad/s_data_lmcdc_s1[0]:D,2.941,,2.941,,0.000,-0.011"
+        constrained = "Path 1,bit_i,inst_dut/inst_pad/s_data_lmcdc_s1[0]:D,2.941,4.359,2.941,7.300,0.000,2.941"
+        listing = paths.replace(nc, constrained + "\n" + nc.replace("Path 1", "Path 2"))
+        ok, detail = rv.smarttime_input_check(listing, timing, [pad])
+        self.assertFalse(ok)
+        self.assertIn(f"max={pad}:required=7.300/slack=4.359+N/C", detail)
+        # in the External Setup set of the timing report
+        old_timing = (old / "smarttime_timing.txt").read_text(encoding="utf-8")
+        start = old_timing.index("SET External Setup", old_timing.index("Clock Domain clk_clk_b_i"))
+        constrained_summary = old_timing[old_timing.index("Path 1\n", start) : old_timing.index("\n\n\nExpanded Path 1", start)]
+        start = timing.index("SET External Setup", timing.index("Clock Domain clk_clk_b_i"))
+        at = timing.index("Path 1\n", start)
+        nc_summary = timing[at : timing.index("\n\n\nExpanded Path 1", start)]
+        report = timing[:at] + constrained_summary + "\n\n" + nc_summary.replace("Path 1", "Path 2", 1) + timing[at + len(nc_summary) :]
+        ok, detail = rv.smarttime_input_check(paths, report, [pad])
+        self.assertFalse(ok)
+        self.assertIn(f"report={pad}:required=7.300/slack=4.359+N/C", detail)
 
     def test_damaged_input_listing_or_report_fails(self) -> None:
         data = DATA / "libero"
