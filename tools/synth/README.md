@@ -139,7 +139,7 @@ no-port design.
 
 Only the five reference targets below have been run, on the LogiMentor
 reference workstation (Linux 6.8), in one complete campaign on 2026-12-23
-at commit `d7855fc` from a clean tree. `summary.json` of every target
+at commit `8f45b92` from a clean tree. `summary.json` of every target
 records that commit with `source_clean` and `citable` true, and as many
 passed cases as tracked cases. Every case passed on the first run: no
 individual case needed a rerun or a retry. The commit that records this
@@ -147,16 +147,15 @@ section changes only this file.
 
 Known tool behaviour, not part of the cited campaign: `diamondc`
 sometimes crashes (signal 11) in `ncd2vdb` after Map. It happened twice
-on 2026-12-20, on different cases, and in a first campaign at commit
-`d7855fc` on 2026-12-23 on `diamond-ecp5-lse` / `ccd_resync_4ff`. The
-runner fails every case whose tool is terminated by a signal, and that
-campaign was not citable on `diamond-ecp5-lse`; the complete campaign
-was run again on all five targets.
+on 2026-12-20 and once on 2026-12-23 (`diamond-ecp5-lse` /
+`ccd_resync_4ff`), on different cases. The runner fails every case whose
+tool is terminated by a signal, so such a campaign is not citable on that
+target and is run again in full.
 
 | Target | Tool versions (from the logs) | Device | Cases |
 | --- | --- | --- | ---: |
-| `vivado-artix7` | Vivado v2024.1 (64-bit), SW Build 5076996 | `xc7a35tcsg324-1` | 32 |
-| `quartus-cyclonev` | Quartus Prime 25.1std.0 Build 1129 SC Lite Edition | `5CSEMA5F31C6` | 37 |
+| `vivado-artix7` | Vivado v2024.1 (64-bit), SW Build 5076996 | `xc7a35tcsg324-1` | 33 |
+| `quartus-cyclonev` | Quartus Prime 25.1std.0 Build 1129 SC Lite Edition | `5CSEMA5F31C6` | 38 |
 | `diamond-ecp5-synplify` | Diamond 3.14.0.75.2, Synplify Pro V-2023.09L-2 | `LFE5U-25F-6BG381C` | 37 |
 | `diamond-ecp5-lse` | Diamond 3.14.0.75.2, LSE 3.14.0.75.2 | `LFE5U-25F-6BG381C` | 36 |
 | `libero-polarfire` | Libero SoC 2026.1.0.17, Synplify Pro Y-2026.03M | `MPF100T-FCG484-1` | 26 |
