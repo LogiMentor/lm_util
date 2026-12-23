@@ -4354,14 +4354,60 @@ def source_state(root: Path = REPO_ROOT) -> dict[str, Any]:
     return {"commit": commit, "clean": not changes, "changes": len(changes)}
 
 
-def campaign_record(start: dict[str, Any], end: dict[str, Any], **run: Any) -> dict[str, Any]:
+def case_applies(target: Target, case: SynthCase) -> bool:
+    """Whether a case runs on a target (cases without 'tools' run everywhere)."""
+    return not case.options.get("tools") or bool(set(target_keys(target)).intersection(case.options["tools"]))
+
+
+def outcome_reasons(tracked: dict[str, list[str]], results: list[dict[str, Any]]) -> list[str]:
+    """Why the results of a campaign are not complete and passing: every tracked case of every target, once, passed."""
+    reasons = []
+    if not tracked:
+        reasons.append("no target ran")
+    for target in sorted({item["target"] for item in results} - set(tracked)):
+        reasons.append(f"{target}: results of a target that was not selected")
+    for target, names in tracked.items():
+        mine = [item for item in results if item["target"] == target]
+        ran = collections.Counter(item["case"] for item in mine)
+        missing = [name for name in names if not ran[name]]
+        extra = sorted(set(ran) - set(names))
+        repeated = sorted(name for name, count in ran.items() if count > 1)
+        if missing or extra or repeated or len(mine) != len(names):
+            reasons.append(
+                f"{target}: {len(mine)} results for {len(names)} tracked cases"
+                + (f", missing {', '.join(missing[:5])}" + (" ..." if len(missing) > 5 else "") if missing else "")
+                + (f", not tracked {', '.join(extra[:5])}" if extra else "")
+                + (f", repeated {', '.join(repeated[:5])}" if repeated else "")
+            )
+        failed: dict[str, list[str]] = {}
+        for item in mine:
+            if item["status"] != "passed":
+                failed.setdefault(item["status"], []).append(item["case"])
+        if failed:
+            listed = "; ".join(f"{status}: {', '.join(names[:5])}" + (" ..." if len(names) > 5 else "") for status, names in sorted(failed.items()))
+            reasons.append(f"{target}: {sum(len(names) for names in failed.values())} cases did not pass ({listed})")
+    return reasons
+
+
+def campaign_record(
+    start: dict[str, Any],
+    end: dict[str, Any],
+    tracked: dict[str, list[str]] | None = None,
+    results: list[dict[str, Any]] | None = None,
+    **run: Any,
+) -> dict[str, Any]:
     """Provenance of a campaign, and whether "Verified on" may cite it.
 
     A campaign is citable only when it ran the tracked case file at one
     commit from a clean tree (checked before the first case and after the
-    last one), on every case, with the normal evaluation, without
-    interruption, and not as a dry run.
+    last one), with the normal evaluation, without interruption, and not as
+    a dry run, and when every case of the tracked set that applies to each
+    selected target ran exactly once and passed its declared outcome: no
+    skipped, errored, failed, review or missing case. tracked maps each
+    selected target to the names of those cases.
     """
+    tracked = tracked or {}
+    results = results or []
     reasons = []
     if not start["commit"]:
         reasons.append("the source is not a Git checkout")
@@ -4379,6 +4425,8 @@ def campaign_record(start: dict[str, Any], end: dict[str, Any], **run: Any) -> d
         reasons.append("--ignore-expected-failures")
     if run.get("interrupted"):
         reasons.append("interrupted")
+    if not run.get("dry_run"):
+        reasons.extend(outcome_reasons(tracked, results))
     return {
         "host": host_name(),
         "platform": f"{platform.system()} {platform.release()}",
@@ -4386,6 +4434,10 @@ def campaign_record(start: dict[str, Any], end: dict[str, Any], **run: Any) -> d
         "source_commit_at_end": end["commit"],
         "source_clean": bool(start["commit"]) and start["clean"] and end["clean"],
         "source_changes": start["changes"] if start["changes"] is not None else None,
+        "targets": {
+            target: {"tracked": len(names), "passed": sum(1 for item in results if item["target"] == target and item["status"] == "passed")}
+            for target, names in tracked.items()
+        },
         "citable": not reasons,
         "not_citable_because": reasons,
     }
@@ -4414,6 +4466,15 @@ def write_summary(out_root: Path, results: list[dict[str, Any]], campaign: dict[
         "",
         f'Citable in "Verified on": {citable}',
         "",
+        *(
+            [
+                "Cases passed per target: "
+                + ", ".join(f"{target} {counts['passed']}/{counts['tracked']}" for target, counts in sorted(campaign["targets"].items())),
+                "",
+            ]
+            if campaign.get("targets")
+            else []
+        ),
         "## Tool versions",
         "",
         "| Target | Flavor | Tool versions |",
@@ -4543,7 +4604,7 @@ def main() -> int:
     try:
         for target in targets:
             for case in cases:
-                if case.options.get("tools") and not set(target_keys(target)).intersection(case.options["tools"]):
+                if not case_applies(target, case):
                     continue
                 print(f"[{target.name}] {case.name}")
                 result = run_case(
@@ -4556,9 +4617,17 @@ def main() -> int:
         interrupted = str(exc) or "interrupted"
         print(f"Campaign stopped: {interrupted}")
 
+    try:
+        tracked_cases = load_cases(load_toml(DEFAULT_CASES))
+    except (ValueError, SystemExit):
+        # a broken tracked case file: the campaign is not citable anyway
+        tracked_cases = []
+    tracked = {target.name: [case.name for case in tracked_cases if case_applies(target, case)] for target in targets}
     campaign = campaign_record(
         start_state,
         source_state(),
+        tracked,
+        results,
         dry_run=args.dry_run,
         cases_file=rel_to_repo(args.cases).resolve(),
         selection=bool(args.case or args.tag),

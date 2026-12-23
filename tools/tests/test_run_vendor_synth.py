@@ -1960,8 +1960,26 @@ class ProvenanceTest(unittest.TestCase):
     def git(repo: Path, *args: str) -> None:
         subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], check=True, capture_output=True)
 
+    TRACKED = {"t1": ["a", "b", "c"], "t2": ["a", "d"]}
+
+    @staticmethod
+    def results(statuses: dict[str, dict[str, str]]) -> list[dict]:
+        return [{"target": target, "case": case, "status": status} for target, cases in statuses.items() for case, status in cases.items()]
+
+    def passed(self) -> list[dict]:
+        return self.results({target: {case: "passed" for case in names} for target, names in self.TRACKED.items()})
+
     def run_options(self, **changes: object) -> dict:
-        return {"dry_run": False, "cases_file": rv.DEFAULT_CASES.resolve(), "selection": False, "ignore_expected": False, "interrupted": "", **changes}
+        return {
+            "tracked": self.TRACKED,
+            "results": self.passed(),
+            "dry_run": False,
+            "cases_file": rv.DEFAULT_CASES.resolve(),
+            "selection": False,
+            "ignore_expected": False,
+            "interrupted": "",
+            **changes,
+        }
 
     def test_source_state_of_a_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -2006,6 +2024,55 @@ class ProvenanceTest(unittest.TestCase):
                 self.assertFalse(record["citable"])
                 self.assertEqual(record["not_citable_because"], [reason])
 
+    def test_every_tracked_case_must_run_and_pass(self) -> None:
+        clean = {"commit": "c" * 40, "clean": True, "changes": 0}
+        record = rv.campaign_record(clean, clean, **self.run_options())
+        self.assertTrue(record["citable"], record["not_citable_because"])
+        self.assertEqual(record["targets"], {"t1": {"tracked": 3, "passed": 3}, "t2": {"tracked": 2, "passed": 2}})
+        every = {target: dict.fromkeys(names, "passed") for target, names in self.TRACKED.items()}
+        cases = {
+            "all skipped": (
+                self.results({target: dict.fromkeys(names, "skipped") for target, names in self.TRACKED.items()}),
+                ["t1: 3 cases did not pass (skipped: a, b, c)", "t2: 2 cases did not pass (skipped: a, d)"],
+            ),
+            "all errored on one target": (
+                self.results({**every, "t2": {"a": "error", "d": "error"}}),
+                ["t2: 2 cases did not pass (error: a, d)"],
+            ),
+            "one failed case among passes": (
+                self.results({**every, "t1": {"a": "passed", "b": "failed", "c": "passed"}}),
+                ["t1: 1 cases did not pass (failed: b)"],
+            ),
+            "a review case": (self.results({**every, "t2": {"a": "review", "d": "passed"}}), ["t2: 1 cases did not pass (review: a)"]),
+            "a missing case": (self.results({**every, "t1": {"a": "passed", "c": "passed"}}), ["t1: 2 results for 3 tracked cases, missing b"]),
+            "a repeated case": (
+                self.passed() + self.results({"t2": {"d": "passed"}}),
+                ["t2: 3 results for 2 tracked cases, repeated d"],
+            ),
+            "an untracked case": (
+                self.passed() + self.results({"t2": {"z": "passed"}}),
+                ["t2: 3 results for 2 tracked cases, not tracked z"],
+            ),
+            "a target that was not selected": (
+                self.passed() + self.results({"t3": {"a": "passed"}}),
+                ["t3: results of a target that was not selected"],
+            ),
+            "no result": ([], ["t1: 0 results for 3 tracked cases, missing a, b, c", "t2: 0 results for 2 tracked cases, missing a, d"]),
+        }
+        for name, (results, reasons) in cases.items():
+            with self.subTest(name=name):
+                record = rv.campaign_record(clean, clean, **self.run_options(results=results))
+                self.assertFalse(record["citable"])
+                self.assertEqual(record["not_citable_because"], reasons)
+        self.assertEqual(rv.campaign_record(clean, clean, **self.run_options(tracked={}, results=[]))["not_citable_because"], ["no target ran"])
+
+    def test_tracked_cases_follow_the_tools_of_each_case(self) -> None:
+        target = rv.Target(name="t", tool="quartus", executable="quartus_sh", enabled=True, options={})
+        case = cdc_case()
+        self.assertTrue(rv.case_applies(target, dataclasses.replace(case, options={**case.options, "tools": ["quartus", "vivado"]})))
+        self.assertFalse(rv.case_applies(target, dataclasses.replace(case, options={**case.options, "tools": ["vivado"]})))
+        self.assertTrue(rv.case_applies(target, dataclasses.replace(case, options={k: v for k, v in case.options.items() if k != "tools"})))
+
     def test_summary_records_the_source_and_the_citability(self) -> None:
         clean = {"commit": "c" * 40, "clean": True, "changes": 0}
         dirty = {"commit": "c" * 40, "clean": False, "changes": 3}
@@ -2018,6 +2085,7 @@ class ProvenanceTest(unittest.TestCase):
             text = (out / "summary.md").read_text()
             self.assertIn(f"Source: commit {'c' * 40}, clean tree", text)
             self.assertIn('Citable in "Verified on": yes', text)
+            self.assertIn("Cases passed per target: t1 3/3, t2 2/2", text)
             rv.write_summary(out, [], rv.campaign_record(dirty, clean, **self.run_options()))
             text = (out / "summary.md").read_text()
             self.assertIn("tree with changes (3 at the start)", text)

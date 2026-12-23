@@ -75,7 +75,9 @@
     versions read from its logs; `summary.json` and `summary.md` record the
     source commit, whether the tree was clean before the first case and
     after the last one, and whether the campaign may be cited in "Verified
-    on" (only a clean, complete, uninterrupted run that is not a dry run);
+    on" (only a run from a clean tree, uninterrupted and not a dry run, in
+    which every tracked case of every selected target ran once and
+    passed);
   - warnings that a tool emits for the attributes of another tool can be
     allowed per tool (`[allowed_warnings]` in `cases.toml`);
   - a case declares the complete set of checks expected to fail

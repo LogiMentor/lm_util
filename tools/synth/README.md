@@ -98,10 +98,13 @@ versions per target. `summary.json` holds a `campaign` record and the
 read before the first case and again after the last one) and whether the
 tree was clean both times (`source_clean`: no change and no untracked
 file). `citable` is true only for a campaign that ran the tracked
-`cases.toml` at one commit from a clean tree, on every case, with the
-normal evaluation, without interruption and not as a dry run;
-`not_citable_because` lists the reasons otherwise. Only a citable campaign
-may be cited in "Verified on". These results stay local (`vendor_synth_out/` is ignored by Git):
+`cases.toml` at one commit from a clean tree, with the normal evaluation,
+without interruption and not as a dry run, and in which every case of the
+tracked set that applies to each selected target ran exactly once and
+passed its declared outcome: a skipped, errored, failed, `review`, missing
+or repeated case makes it not citable. `targets` gives the tracked and
+passed case counts per target, and `not_citable_because` lists the
+reasons. Only a citable campaign may be cited in "Verified on". These results stay local (`vendor_synth_out/` is ignored by Git):
 machine host names must not appear in the repository, so a result copied
 into a committed file names the machine with a generic label, such as
 "LogiMentor reference workstation".
