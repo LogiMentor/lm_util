@@ -134,7 +134,9 @@
     constraint examples, and must constrain exactly the declared endpoint
     registers (`constraint_endpoints`) in both analyses of TRACE and
     SmartTime; the Libero coverage report must list exactly the declared
-    pin-driven stages as unconstrained (`unconstrained_pins`);
+    pin-driven stages as unconstrained (`unconstrained_pins`), and
+    SmartTime must show those input pin paths, and no other, without a
+    requirement (N/C) in both analyses (`constraints:input_paths_nc`);
     `neg_cdc_clocks_unresolved` checks the `lmcdc:` error of both files;
   - Diamond cases with a reset synchronizer check that Map uses no GSR
     (`gsr:not_used`); `cdc_reset_fanout_gsr_default` records that with

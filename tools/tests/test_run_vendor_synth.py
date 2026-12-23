@@ -1489,8 +1489,11 @@ class ConstraintFileTest(unittest.TestCase):
         self.assertIn(rv.ENDPOINT_CHECK, diamond)
         self.assertIn(rv.UNCONSTRAINED_CHECK, libero)
         self.assertNotIn(rv.UNCONSTRAINED_CHECK, diamond)
+        self.assertIn(rv.INPUT_PATH_CHECK, libero)
+        self.assertNotIn(rv.INPUT_PATH_CHECK, diamond)
         reset = cdc_case(constraint_roles=["rst"], constraint_endpoints={})
         self.assertNotIn(rv.ENDPOINT_CHECK, rv.expected_check_names(reset, "libero"))
+        self.assertNotIn(rv.INPUT_PATH_CHECK, rv.expected_check_names(reset, "libero"))
         self.assertIn(rv.UNCONSTRAINED_CHECK, rv.expected_check_names(reset, "libero"))
         # the exceptions of the procedural files come from their log
         self.assertEqual([rv.expected_exceptions(case, tool) for tool in ("vivado", "quartus", "libero")], [1, 2, 2])
@@ -1704,6 +1707,63 @@ class EndpointCoverageTest(unittest.TestCase):
         self.assertIn("{clk_a clk_b clk_a clk_c clk_b clk_a clk_b clk_c clk_c clk_a clk_c clk_b}", lines)
         self.assertIn("-limit_max_paths", lines)
         self.assertEqual(rv.smarttime_path_dump(cdc_case(constraint_roles=["rst"]), "/r"), [])
+
+    def test_smarttime_path_dump_lists_the_input_paths_of_every_clock(self) -> None:
+        lines = "\n".join(rv.smarttime_path_dump(cdc_case(clocks={"a": 1.0, "b": 2.0}), "/r"))
+        self.assertIn(f"/r/{rv.SMARTTIME_INPUT_PATHS}", lines)
+        self.assertIn("foreach lm_clock {clk_a clk_b}", lines)
+        self.assertIn("{max external_setup min external_hold}", lines)
+        self.assertIn("list_paths -analysis $lm_an -format csv -clock $lm_clock -type $lm_type", lines)
+
+    def test_input_pin_path_has_no_requirement(self) -> None:
+        data = DATA / "libero"
+        pad = "inst_dut/inst_pad/s_data_lmcdc_s1[0]:D"
+        paths = (data / "cdc_bits_smarttime_input_paths.txt").read_text(encoding="utf-8")
+        timing = (data / "cdc_bits_smarttime_timing.txt").read_text(encoding="utf-8")
+        ok, detail = rv.smarttime_input_check(paths, timing, [pad])
+        self.assertTrue(ok, detail)
+        self.assertEqual(detail, f"max={pad}:N/C min={pad}:N/C report={pad}:N/C expected={pad}")
+        # the pin must be declared, and only that pin
+        self.assertFalse(rv.smarttime_input_check(paths, timing, [])[0])
+        self.assertFalse(rv.smarttime_input_check(paths, timing, [pad, "inst_dut/x_lmcdc_s1[0]:D"])[0])
+
+    def test_defective_template_gives_the_pin_a_requirement(self) -> None:
+        # real outputs of the earlier template, whose s1 window started at the
+        # case clocks: SmartTime gave the input pin path the CDC bound, while
+        # the coverage report still listed the pin as unconstrained
+        old = DATA / "libero" / "defective_cdc_bits"
+        pad = "inst_dut/inst_pad/s_data_lmcdc_s1[0]:D"
+        self.assertIn("-from [get_clocks {clk_clk_b_i}] -to [get_pins {*_lmcdc_s1*/D}]", (old / "timing.sdc").read_text(encoding="utf-8"))
+        coverage = (old / "constraint_coverage.xml").read_text(encoding="utf-8")
+        self.assertTrue(rv.libero_unconstrained_check(coverage, "", [pad])[0])
+        paths = (old / "smarttime_input_paths.txt").read_text(encoding="utf-8")
+        timing = (old / "smarttime_timing.txt").read_text(encoding="utf-8")
+        ok, detail = rv.smarttime_input_check(paths, timing, [pad])
+        self.assertFalse(ok)
+        self.assertEqual(detail, f"max={pad}:7.300 min={pad}:0.062 report={pad}:7.300 expected={pad}")
+        # either source alone fails: the listing with the current report, and the report with the current listing
+        current = DATA / "libero"
+        self.assertFalse(rv.smarttime_input_check(paths, (current / "cdc_bits_smarttime_timing.txt").read_text(encoding="utf-8"), [pad])[0])
+        self.assertFalse(rv.smarttime_input_check((current / "cdc_bits_smarttime_input_paths.txt").read_text(encoding="utf-8"), timing, [pad])[0])
+
+    def test_damaged_input_listing_or_report_fails(self) -> None:
+        data = DATA / "libero"
+        pad = "inst_dut/inst_pad/s_data_lmcdc_s1[0]:D"
+        paths = (data / "cdc_bits_smarttime_input_paths.txt").read_text(encoding="utf-8")
+        timing = (data / "cdc_bits_smarttime_timing.txt").read_text(encoding="utf-8")
+        cases = {
+            "cut listing": (paths[: paths.index("=== end")], timing),
+            "failed command": (paths.replace("=== max clk_clk_b_i 0", "=== max clk_clk_b_i 1"), timing),
+            "repeated block": (paths.replace("=== min clk_clk_b_i 0", "=== max clk_clk_b_i 0"), timing),
+            "no header": (paths.replace(",From,To,Delay (ns),Slack (ns),Arrival (ns),Required (ns),Setup (ns),External Setup (ns)\nPath 1,bit_i", "Path 1,bit_i"), timing),
+            "internal source": (paths.replace("Path 1,bit_i,", "Path 1,inst_dut/s_x:CLK,"), timing),
+            "cut report": (paths, timing[: timing.index("END SET External Setup", timing.index("inst_pad"))]),
+        }
+        for name, (listing, report) in cases.items():
+            with self.subTest(name=name):
+                ok, detail = rv.smarttime_input_check(listing, report, [pad])
+                self.assertFalse(ok)
+                self.assertTrue(detail.startswith("LM_ERROR"), detail)
 
     def test_coverage_report_of_the_real_case(self) -> None:
         text = (DATA / "libero" / "cdc_bits_constraint_coverage.xml").read_text(encoding="utf-8")

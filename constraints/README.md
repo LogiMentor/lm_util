@@ -209,8 +209,9 @@ Vivado and Quartus), `cdc_reset_fanout` and `cdc_reset_related_block_from`
   a clock cannot be resolved (`neg_cdc_clocks_unresolved`);
 - the templates are filled in as a consumer would; TRACE (setup and hold)
   and SmartTime (max and min) must constrain exactly the expected endpoint
-  registers, and the Libero coverage report must list exactly the expected
-  pin-driven stages as unconstrained;
+  registers, the Libero coverage report must list exactly the expected
+  pin-driven stages as unconstrained, and SmartTime must show their input
+  pin paths without a requirement (N/C);
 - every exception must be listed (scored by TRACE) and not ignored or
   overridden; on Quartus every net delay constraint must cover exactly the
   expected source and destination register pairs and meet its bound;

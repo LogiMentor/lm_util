@@ -1,0 +1,27 @@
+=== max clk_clk_a_i 0
+,From,To,Delay (ns),Slack (ns),Arrival (ns),Required (ns),Setup (ns),External Setup (ns)
+Path 1,data_a_i[1],inst_dut/s_data_a[1]:D,3.891,,3.891,,0.000,0.875
+Path 2,data_a_i[0],inst_dut/s_data_a[0]:D,3.127,,3.127,,0.000,0.120
+Path 3,data_a_i[2],inst_dut/s_data_a[2]:D,2.586,,2.586,,0.000,-0.430
+Path 4,data_a_i[3],inst_dut/s_data_a[3]:D,2.184,,2.184,,0.000,-0.832
+
+
+=== min clk_clk_a_i 0
+,From,To,Delay (ns),Slack (ns),Arrival (ns),Required (ns),Hold (ns),External Hold (ns)
+Path 1,data_a_i[3],inst_dut/s_data_a[3]:D,1.183,,1.183,,0.062,1.231
+Path 2,data_a_i[2],inst_dut/s_data_a[2]:D,1.312,,1.312,,0.062,1.102
+Path 3,data_a_i[0],inst_dut/s_data_a[0]:D,1.587,,1.587,,0.062,0.824
+Path 4,data_a_i[1],inst_dut/s_data_a[1]:D,2.212,,2.212,,0.062,0.202
+
+
+=== max clk_clk_b_i 0
+,From,To,Delay (ns),Slack (ns),Arrival (ns),Required (ns),Setup (ns),External Setup (ns)
+Path 1,bit_i,inst_dut/inst_pad/s_data_lmcdc_s1[0]:D,2.941,4.359,2.941,7.300,0.000,2.941
+
+
+=== min clk_clk_b_i 0
+,From,To,Delay (ns),Slack (ns),Arrival (ns),Required (ns),Hold (ns),External Hold (ns)
+Path 1,bit_i,inst_dut/inst_pad/s_data_lmcdc_s1[0]:D,1.475,1.413,1.475,0.062,0.062,-1.413
+
+
+=== end

@@ -263,6 +263,7 @@ ENDPOINT_KEYS = ("diamond", "diamond_synplify", "diamond_lse", "libero")
 ENDPOINT_CHECK = "constraints:endpoints"
 GSR_CHECK = "gsr:not_used"
 UNCONSTRAINED_CHECK = "constraints:unconstrained"
+INPUT_PATH_CHECK = "constraints:input_paths_nc"
 
 
 def expectation(table: dict[str, Any], keys: list[str], default: Any) -> Any:
@@ -1065,6 +1066,8 @@ def expected_check_names(case: SynthCase, tool: str) -> list[str]:
         names.append("test_corrupt:original")
     if tool in ("libero", "diamond") and case.window_roles:
         names.append(ENDPOINT_CHECK)
+    if tool == "libero" and case.window_roles:
+        names.append(INPUT_PATH_CHECK)
     if tool == "libero" and case.constraint_files:
         names.append(UNCONSTRAINED_CHECK)
     return names + constraint_check_names(case, tool)
@@ -2693,6 +2696,7 @@ def smarttime_checks(case: SynthCase, script_dir: Path) -> list[str]:
 
 
 SMARTTIME_PATHS = "smarttime_cdc_paths.txt"
+SMARTTIME_INPUT_PATHS = "smarttime_input_paths.txt"
 SMARTTIME_PATH_LIMIT = 10000
 
 
@@ -2709,6 +2713,17 @@ def smarttime_path_dump(case: SynthCase, reports: str) -> list[str]:
         "  foreach lm_an {max min} {",
         "    set lm_r [catch {list_paths -analysis $lm_an -format csv -from_clock $lm_from -to_clock $lm_to} lm_out]",
         '    puts $lm_pf "=== $lm_an $lm_from $lm_to $lm_r"',
+        "    puts $lm_pf $lm_out",
+        "  }",
+        "}",
+        'puts $lm_pf "=== end"',
+        "close $lm_pf",
+        # the paths from input pins to the registers of each clock, with their requirement
+        f"set lm_pf [open {tcl(reports + '/' + SMARTTIME_INPUT_PATHS)} w]",
+        f"foreach lm_clock {{{' '.join(clocks)}}} {{",
+        "  foreach {lm_an lm_type} {max external_setup min external_hold} {",
+        "    set lm_r [catch {list_paths -analysis $lm_an -format csv -clock $lm_clock -type $lm_type} lm_out]",
+        '    puts $lm_pf "=== $lm_an $lm_clock $lm_r"',
         "    puts $lm_pf $lm_out",
         "  }",
         "}",
@@ -2771,6 +2786,88 @@ def smarttime_endpoint_check(text: str, expected: list[str], bound: float) -> tu
                 bad.append(f"{analysis}:{source}->{destination}:required={required:.3f}")
             found[analysis].add(register)
     return endpoint_detail(found, expected, bad)
+
+
+def smarttime_input_rows(text: str) -> tuple[dict[str, dict[str, str]], str]:
+    """{analysis: {_lmcdc_ pin: required}} of the input-pin paths in the list_paths dump ('' when N/C)."""
+    blocks = re.split(r"^=== ", text, flags=re.MULTILINE)
+    if len(blocks) < 2 or blocks[-1].strip() != "end":
+        return {}, f"LM_ERROR: SmartTime input path listing {SMARTTIME_INPUT_PATHS} is not complete"
+    found: dict[str, dict[str, str]] = {"max": {}, "min": {}}
+    seen: set[tuple[str, str]] = set()
+    for block in blocks[1:-1]:
+        head, _, body = block.partition("\n")
+        fields = head.split()
+        if len(fields) != 3 or fields[0] not in found or fields[2] not in ("0", "1") or (fields[0], fields[1]) in seen:
+            return {}, f"LM_ERROR: SmartTime input path listing has a malformed header: {head.strip()}"
+        seen.add((fields[0], fields[1]))
+        analysis, lines = fields[0], [line for line in body.splitlines() if line.strip()]
+        if fields[2] == "1":
+            return {}, f"LM_ERROR: list_paths failed for the input paths of {fields[1]}: {' '.join(lines)[:200]}"
+        if lines == ["No Path"]:
+            continue
+        column = "External Setup (ns)" if analysis == "max" else "External Hold (ns)"
+        header = lines[0].split(",") if lines else []
+        if header[:3] != ["", "From", "To"] or not {"Required (ns)", "Slack (ns)", column} <= set(header):
+            return {}, f"LM_ERROR: input path listing of {fields[1]} has no CSV header with Required, Slack and {column}"
+        if len(lines) - 1 >= SMARTTIME_PATH_LIMIT:
+            return {}, f"LM_ERROR: input path listing of {fields[1]} reaches the path limit {SMARTTIME_PATH_LIMIT}"
+        for row in lines[1:]:
+            cells = row.split(",")
+            if len(cells) != len(header) or not re.fullmatch(r"Path \d+", cells[0]):
+                return {}, f"LM_ERROR: input path listing of {fields[1]} has a malformed row: {row[:200]}"
+            source, destination = cells[1], cells[2]
+            if "_lmcdc_" not in destination:
+                continue
+            if "/" in source or ":" in source:
+                return {}, f"LM_ERROR: input path listing of {fields[1]} has a path that does not start at a pin: {row[:200]}"
+            required, slack = cells[header.index("Required (ns)")], cells[header.index("Slack (ns)")]
+            # N/C: no requirement, so no required time and no slack
+            found[analysis][destination] = required if required or slack else ""
+    return found, ""
+
+
+def timing_report_input_requirements(text: str) -> tuple[dict[str, str], str]:
+    """{_lmcdc_ pin: required} of the External Setup paths in the SmartTime max timing report ('' when N/C)."""
+    opened = re.findall(r"^SET (.+)$", text, flags=re.MULTILINE)
+    closed = re.findall(r"^END SET (.+)$", text, flags=re.MULTILINE)
+    # the report ends with the pin-to-pin set; every set is closed
+    if opened != closed or not closed or closed[-1] != "Input to Output" or "External Setup" not in opened:
+        return {}, "LM_ERROR: SmartTime timing report is not complete or has no External Setup set"
+    found: dict[str, str] = {}
+    for section in re.findall(r"^SET External Setup\n(.*?)^END SET External Setup$", text, flags=re.MULTILINE | re.DOTALL):
+        for summary in re.findall(r"^Path \d+\n(.*?)(?=^Path \d+$|^Expanded Path \d+$|\Z)", section, flags=re.MULTILINE | re.DOTALL):
+            target = re.search(r"^  To:\s+(\S+)$", summary, flags=re.MULTILINE)
+            if not target or "_lmcdc_" not in target.group(1):
+                continue
+            required = re.search(r"^  Required \(ns\):\s+(\S+)$", summary, flags=re.MULTILINE)
+            found[target.group(1)] = required.group(1) if required else ""
+    return found, ""
+
+
+def smarttime_input_check(paths_text: str, timing_text: str, expected: list[str]) -> tuple[bool, str]:
+    """The paths from input pins to _lmcdc_ registers carry no requirement (N/C), and end exactly at the expected pins.
+
+    An input pin may drive an _lmcdc_s1 stage directly (R154); the CDC
+    template must not give that path a delay requirement. The list_paths
+    rows of every case clock (external setup and hold) must reach exactly
+    the expected pins, each without a required time or a slack, and the
+    External Setup paths of the timing report must agree.
+    """
+    rows, error = smarttime_input_rows(paths_text)
+    if error:
+        return False, error
+    report, error = timing_report_input_requirements(timing_text)
+    if error:
+        return False, error
+    want = sorted(expected)
+
+    def show(found: dict[str, str]) -> str:
+        return ",".join(f"{pin}:{required or 'N/C'}" for pin, required in sorted(found.items())) or "none"
+
+    ok = all(sorted(found) == want and not any(found.values()) for found in rows.values())
+    ok = ok and sorted(report) == want and not any(report.values())
+    return ok, f"max={show(rows['max'])} min={show(rows['min'])} report={show(report)} expected={','.join(want) or 'none'}"
 
 
 COVERAGE_LIST = re.compile(r"^\s*-\s*(Setup|Hold) unconstrained for the following pins?:\s*$")
@@ -2900,6 +2997,12 @@ def libero_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]:
         else:
             ok, detail = smarttime_endpoint_check(paths_text, case.constraint_endpoints(target_keys(target)), template_bound(case))
             check(ENDPOINT_CHECK, ok, detail)
+        input_text, input_error = read_report(case_dir / "reports" / SMARTTIME_INPUT_PATHS, "SmartTime input path listing")
+        timing_text, timing_error = read_report(case_dir / "reports" / "smarttime_timing.txt", "SmartTime timing report")
+        if input_error or timing_error:
+            check(INPUT_PATH_CHECK, False, input_error or timing_error)
+        else:
+            check(INPUT_PATH_CHECK, *smarttime_input_check(input_text, timing_text, case.unconstrained_pins))
     if case.constraint_files:
         coverage = case_dir / "project" / "designer" / top / f"{top}_place_and_route_constraint_coverage.xml"
         cov_text, cov_error = read_report(coverage, "Libero place-and-route constraint coverage report")

@@ -556,6 +556,16 @@ constraints:
   unconstrained must be exactly `unconstrained_pins` of the case, such as
   the first stage driven by an input pin, which gets no CDC delay
   requirement (R154).
+- `constraints:input_paths_nc` (Libero, roles `s1` or `dst`): the paths
+  from input pins into `_lmcdc_` registers, from `list_paths` of every case
+  clock (external setup in the max analysis, external hold in the min
+  analysis, `reports/smarttime_input_paths.txt`) and from the External
+  Setup sets of the timing report, must end exactly at
+  `unconstrained_pins`, each with no required time and no slack (N/C). The
+  coverage report alone does not show it: with the earlier template, whose
+  s1 window started at the case clocks, SmartTime gave the input pin path
+  the CDC bound while the coverage report still listed the pin as
+  unconstrained (archived in `tools/tests/data/libero/defective_cdc_bits/`).
 
 `clock_lines.vivado` and `clock_lines.quartus` add clock commands after
 the case clocks, such as `create_generated_clock` for a clock divided or
