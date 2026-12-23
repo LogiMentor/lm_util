@@ -1,0 +1,342 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<?xml-stylesheet href="rptstyle.xsl" type="text/xsl" ?>
+<doc>
+<text>SmartTime Version 2026.1.0.17</text>
+<text>Microchip Technology Inc. - Microchip Libero Software Release 2026.1 (Version 2026.1.0.17)
+Date: Tue Dec 22 09:30:52 2026 </text>
+<table>
+<header>
+</header>
+<row>
+ <cell>Design</cell>
+ <cell>lm_synth_top</cell>
+</row>
+<row>
+ <cell>Family</cell>
+ <cell>PolarFire</cell>
+</row>
+<row>
+ <cell>Die</cell>
+ <cell>MPF100T</cell>
+</row>
+<row>
+ <cell>Package</cell>
+ <cell>FCG484</cell>
+</row>
+<row>
+ <cell>Temperature Range</cell>
+ <cell>0 - 100 C</cell>
+</row>
+<row>
+ <cell>Voltage Range</cell>
+ <cell>0.97 - 1.03 V</cell>
+</row>
+<row>
+ <cell>Speed Grade</cell>
+ <cell>-1</cell>
+</row>
+</table>
+<text></text>
+<text></text>
+<section>
+<name>Coverage Summary</name>
+<text></text>
+<table>
+<header>
+ <cell>Type of check</cell>
+ <cell>Constrained</cell>
+ <cell>UnConstrained</cell>
+ <cell>Total</cell>
+</header>
+<row>
+ <cell>Setup</cell>
+ <cell>           14</cell>
+ <cell>            5</cell>
+ <cell>           19</cell>
+</row>
+<row>
+ <cell>Recovery</cell>
+ <cell>            0</cell>
+ <cell>            0</cell>
+ <cell>            0</cell>
+</row>
+<row>
+ <cell>Output Setup</cell>
+ <cell>            0</cell>
+ <cell>            5</cell>
+ <cell>            5</cell>
+</row>
+<row>
+ <cell>Total Setup</cell>
+ <cell>           14</cell>
+ <cell>           10</cell>
+ <cell>           24</cell>
+</row>
+<separator/>
+<row>
+ <cell>Hold</cell>
+ <cell>           14</cell>
+ <cell>            5</cell>
+ <cell>           19</cell>
+</row>
+<row>
+ <cell>Removal</cell>
+ <cell>            0</cell>
+ <cell>            0</cell>
+ <cell>            0</cell>
+</row>
+<row>
+ <cell>Output Hold</cell>
+ <cell>            0</cell>
+ <cell>            5</cell>
+ <cell>            5</cell>
+</row>
+<row>
+ <cell>Total Hold</cell>
+ <cell>           14</cell>
+ <cell>           10</cell>
+ <cell>           24</cell>
+</row>
+</table>
+<section>
+<name>Clock domain: </name>
+<text>clk_clk_a_i</text>
+<text></text>
+<table>
+<header>
+ <cell>Type of check</cell>
+ <cell>Constrained</cell>
+ <cell>UnConstrained</cell>
+ <cell>Total</cell>
+</header>
+<row>
+ <cell>Setup</cell>
+ <cell>            4</cell>
+ <cell>            4</cell>
+ <cell>            8</cell>
+</row>
+<row>
+ <cell>Recovery</cell>
+ <cell>            0</cell>
+ <cell>            0</cell>
+ <cell>            0</cell>
+</row>
+<row>
+ <cell>Output Setup</cell>
+ <cell>            0</cell>
+ <cell>            0</cell>
+ <cell>            0</cell>
+</row>
+<row>
+ <cell>Total Setup</cell>
+ <cell>            4</cell>
+ <cell>            4</cell>
+ <cell>            8</cell>
+</row>
+<separator/>
+<row>
+ <cell>Hold</cell>
+ <cell>            4</cell>
+ <cell>            4</cell>
+ <cell>            8</cell>
+</row>
+<row>
+ <cell>Removal</cell>
+ <cell>            0</cell>
+ <cell>            0</cell>
+ <cell>            0</cell>
+</row>
+<row>
+ <cell>Output Hold</cell>
+ <cell>            0</cell>
+ <cell>            0</cell>
+ <cell>            0</cell>
+</row>
+<row>
+ <cell>Total Hold</cell>
+ <cell>            4</cell>
+ <cell>            4</cell>
+ <cell>            8</cell>
+</row>
+</table>
+<section>
+<name>Enhancement Suggestions</name>
+<text></text>
+<text> - Max input delay constraint missing on ports:</text>
+<text>   </text>
+<list>
+ <item>data_a_i[0]</item>
+ <item>data_a_i[1]</item>
+ <item>data_a_i[2]</item>
+ <item>data_a_i[3]</item>
+</list>
+<text></text>
+<text> - Min input delay constraint missing on ports:</text>
+<text>   </text>
+<list>
+ <item>data_a_i[0]</item>
+ <item>data_a_i[1]</item>
+ <item>data_a_i[2]</item>
+ <item>data_a_i[3]</item>
+</list>
+<text></text>
+<text></text>
+<text></text>
+<text> - Setup unconstrained for the following pins:</text>
+<text>   </text>
+<list>
+ <item>inst_dut/s_data_a[0]:D</item>
+ <item>inst_dut/s_data_a[1]:D</item>
+ <item>inst_dut/s_data_a[2]:D</item>
+ <item>inst_dut/s_data_a[3]:D</item>
+</list>
+<text></text>
+<text> - Hold unconstrained for the following pins:</text>
+<text>   </text>
+<list>
+ <item>inst_dut/s_data_a[0]:D</item>
+ <item>inst_dut/s_data_a[1]:D</item>
+ <item>inst_dut/s_data_a[2]:D</item>
+ <item>inst_dut/s_data_a[3]:D</item>
+</list>
+<text></text>
+</section>
+</section>
+<section>
+<name>Clock domain: </name>
+<text>clk_clk_b_i</text>
+<text></text>
+<table>
+<header>
+ <cell>Type of check</cell>
+ <cell>Constrained</cell>
+ <cell>UnConstrained</cell>
+ <cell>Total</cell>
+</header>
+<row>
+ <cell>Setup</cell>
+ <cell>           10</cell>
+ <cell>            1</cell>
+ <cell>           11</cell>
+</row>
+<row>
+ <cell>Recovery</cell>
+ <cell>            0</cell>
+ <cell>            0</cell>
+ <cell>            0</cell>
+</row>
+<row>
+ <cell>Output Setup</cell>
+ <cell>            0</cell>
+ <cell>            5</cell>
+ <cell>            5</cell>
+</row>
+<row>
+ <cell>Total Setup</cell>
+ <cell>           10</cell>
+ <cell>            6</cell>
+ <cell>           16</cell>
+</row>
+<separator/>
+<row>
+ <cell>Hold</cell>
+ <cell>           10</cell>
+ <cell>            1</cell>
+ <cell>           11</cell>
+</row>
+<row>
+ <cell>Removal</cell>
+ <cell>            0</cell>
+ <cell>            0</cell>
+ <cell>            0</cell>
+</row>
+<row>
+ <cell>Output Hold</cell>
+ <cell>            0</cell>
+ <cell>            5</cell>
+ <cell>            5</cell>
+</row>
+<row>
+ <cell>Total Hold</cell>
+ <cell>           10</cell>
+ <cell>            6</cell>
+ <cell>           16</cell>
+</row>
+</table>
+<section>
+<name>Enhancement Suggestions</name>
+<text></text>
+<text> - Max input delay constraint missing on port:</text>
+<text>   </text>
+<list>
+ <item>bit_i</item>
+</list>
+<text></text>
+<text> - Min input delay constraint missing on port:</text>
+<text>   </text>
+<list>
+ <item>bit_i</item>
+</list>
+<text></text>
+<text></text>
+<text> - Max output delay constraint missing on ports:</text>
+<text>   </text>
+<list>
+ <item>bit_b_o</item>
+ <item>data_b_o[0]</item>
+ <item>data_b_o[1]</item>
+ <item>data_b_o[2]</item>
+ <item>data_b_o[3]</item>
+</list>
+<text></text>
+<text> - Min output delay constraint missing on ports:</text>
+<text>   </text>
+<list>
+ <item>bit_b_o</item>
+ <item>data_b_o[0]</item>
+ <item>data_b_o[1]</item>
+ <item>data_b_o[2]</item>
+ <item>data_b_o[3]</item>
+</list>
+<text></text>
+<text></text>
+<text> - Setup unconstrained for the following pin:</text>
+<text>   </text>
+<list>
+ <item>inst_dut/inst_pad/s_data_lmcdc_s1[0]:D</item>
+</list>
+<text></text>
+<text> - Hold unconstrained for the following pin:</text>
+<text>   </text>
+<list>
+ <item>inst_dut/inst_pad/s_data_lmcdc_s1[0]:D</item>
+</list>
+<text></text>
+</section>
+</section>
+<section>
+<name>Input to Output</name>
+<table>
+<header>
+ <cell>Type of check</cell>
+ <cell>Constrained</cell>
+ <cell>UnConstrained</cell>
+ <cell>Total</cell>
+</header>
+<row>
+ <cell>Output Setup</cell>
+ <cell>            0</cell>
+ <cell>            0</cell>
+ <cell>            0</cell>
+</row>
+<separator/>
+<row>
+ <cell>Output Hold</cell>
+ <cell>            0</cell>
+ <cell>            0</cell>
+ <cell>            0</cell>
+</row>
+</table>
+</section>
+</section>
+</doc>

@@ -16,6 +16,14 @@ g_data_w = "16"
 g_din_w = "16"
 g_nof_first_stage_chunk = "3"
 
+[lm_util_cdc_bits]
+g_width = "4"
+g_stages = "3"
+
+[lm_util_cdc_reset]
+g_stages = "2"
+g_arst_lvl = "'1'"
+
 [lm_util_ccd_resync]
 g_meta_levels = "2"
 

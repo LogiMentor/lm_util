@@ -92,8 +92,19 @@ strategy settings (`prj_strgy set_value`), and a case can add its own with
 
 Every result records the host name and the exact tool versions read from
 the logs of the case (`host` and `tool_version` in `summary.json`), and
-`summary.md` starts with the host and a table of the tool versions per
-target. These results stay local (`vendor_synth_out/` is ignored by Git):
+`summary.md` starts with the host, the source and a table of the tool
+versions per target. `summary.json` holds a `campaign` record and the
+`results`. The record gives the commit of the checkout (`source_commit`,
+read before the first case and again after the last one) and whether the
+tree was clean both times (`source_clean`: no change and no untracked
+file). `citable` is true only for a campaign that ran the tracked
+`cases.toml` at one commit from a clean tree, with the normal evaluation,
+without interruption and not as a dry run, and in which every case of the
+tracked set that applies to each selected target ran exactly once and
+passed its declared outcome: a skipped, errored, failed, `review`, missing
+or repeated case makes it not citable. `targets` gives the tracked and
+passed case counts per target, and `not_citable_because` lists the
+reasons. Only a citable campaign may be cited in "Verified on". These results stay local (`vendor_synth_out/` is ignored by Git):
 machine host names must not appear in the repository, so a result copied
 into a committed file names the machine with a generic label, such as
 "LogiMentor reference workstation".
@@ -127,33 +138,27 @@ no-port design.
 ## Verified On
 
 Only the five reference targets below have been run, on the LogiMentor
-reference workstation (Linux 6.8). Every case of `cases.toml` passed on
-each of them, on the first run: within the two campaigns cited below, no
-individual case needed a rerun or a retry.
+reference workstation (Linux 6.8), in one complete campaign on 2026-12-23
+at commit `8f45b92` from a clean tree. `summary.json` of every target
+records that commit with `source_clean` and `citable` true, and as many
+passed cases as tracked cases. Every case passed on the first run: no
+individual case needed a rerun or a retry. The commit that records this
+section changes only this file.
 
-- `quartus-cyclonev`, `diamond-ecp5-synplify` and `diamond-ecp5-lse`:
-  rerun on 2026-12-20 with the current runner, which checks complete
-  TRACE reports and positive evidence for untimed Diamond paths, and
-  gives the Quartus project SDC the clocks and constraints of the
-  constraint check.
-- `vivado-artix7` and `libero-polarfire`: from the previous full
-  campaign of 2026-12-20. The changes made after it (TRACE and untimed
-  path checks for Diamond, the Quartus project SDC, the absolute
-  `[run] lock_dir`, letter case of the protected simulator environment
-  names) do not touch how Vivado and Libero cases are run or judged.
-
-Earlier campaigns of the same day had two `diamondc` crashes (signal 11)
-after Map, in `ncd2vdb`, on different cases; the runner fails every case
-whose tool is terminated by a signal, and both cases passed when run
-again.
+Known tool behaviour, not part of the cited campaign: `diamondc`
+sometimes crashes (signal 11) in `ncd2vdb` after Map. It happened twice
+on 2026-12-20 and once on 2026-12-23 (`diamond-ecp5-lse` /
+`ccd_resync_4ff`), on different cases. The runner fails every case whose
+tool is terminated by a signal, so such a campaign is not citable on that
+target and is run again in full.
 
 | Target | Tool versions (from the logs) | Device | Cases |
 | --- | --- | --- | ---: |
-| `vivado-artix7` | Vivado v2024.1 (64-bit), SW Build 5076996 | `xc7a35tcsg324-1` | 27 |
-| `quartus-cyclonev` | Quartus Prime 25.1std.0 Build 1129 SC Lite Edition | `5CSEMA5F31C6` | 32 |
-| `diamond-ecp5-synplify` | Diamond 3.14.0.75.2, Synplify Pro V-2023.09L-2 | `LFE5U-25F-6BG381C` | 32 |
-| `diamond-ecp5-lse` | Diamond 3.14.0.75.2, LSE 3.14.0.75.2 | `LFE5U-25F-6BG381C` | 31 |
-| `libero-polarfire` | Libero SoC 2026.1.0.17, Synplify Pro Y-2026.03M | `MPF100T-FCG484-1` | 24 |
+| `vivado-artix7` | Vivado v2024.1 (64-bit), SW Build 5076996 | `xc7a35tcsg324-1` | 33 |
+| `quartus-cyclonev` | Quartus Prime 25.1std.0 Build 1129 SC Lite Edition | `5CSEMA5F31C6` | 38 |
+| `diamond-ecp5-synplify` | Diamond 3.14.0.75.2, Synplify Pro V-2023.09L-2 | `LFE5U-25F-6BG381C` | 37 |
+| `diamond-ecp5-lse` | Diamond 3.14.0.75.2, LSE 3.14.0.75.2 | `LFE5U-25F-6BG381C` | 36 |
+| `libero-polarfire` | Libero SoC 2026.1.0.17, Synplify Pro Y-2026.03M | `MPF100T-FCG484-1` | 26 |
 
 The other targets of `local.example.toml` (`vivado-ultrascale`,
 `quartus-max10`) are examples, not verified: the CI dry run only generates
@@ -221,7 +226,8 @@ at the generated scripts:
   small module, and the register is the primitive of that wrapper. A chain
   register is an `FD1*`/`FL1*` slice flip-flop whose leaf name is the
   signal name with an optional index or the suffix that synthesis adds to
-  a bit (`_i0`, `_78`, `_0__70` for LSE). An I/O register fails
+  a bit (`_i0`, `_78`, `_0__70` for LSE; `_0__i2` and `_1[[0__12` for an
+  array of vectors). An I/O register fails
   `chain:<label>:cell_type`: an `IFS1*`/`OFS1*` primitive, or any register
   inside an I/O logic block (`<port>_MGIOL`, where the output register is
   an `FD1P3DX`). Synplify names a register packed into an I/O cell
@@ -238,6 +244,35 @@ at the generated scripts:
   register is an `SLE` cell (a `RAM*` cell matching the chain fails
   `cell_type`), `registers` counts the `SLE` cells and `no_shift_register`
   requires no `RAM*` cell. `no_warnings` reads the Synplify log.
+
+Every case with `chains` also checks that no synchronizer stage sits in an
+I/O register (`chains:no_io_register`), where the routing from the pin or
+to the first stage of the next domain is not under the control of the
+constraints:
+
+- Vivado: after the other checks, `opt_design` and `place_design`; every
+  chain cell must be placed, and none on an `ILOGIC`/`OLOGIC` site (detail
+  `placed=<n> io=<cells>`). The placer chooses the I/O registers, so the
+  check runs on placed cells.
+- Quartus: the `Input Pins` and `Output Pins` panels of the Fitter report
+  must say `no` in every `Input Register`, `Output Register` and
+  `Output Enable Register` cell (detail
+  `registers=<n> io_registers=<n> pins=<pins>`, where `registers` counts
+  the chain registers of the metastability report); a value other than
+  `yes`/`no` or a missing or cut panel is an `LM_ERROR`.
+- Diamond: no chain register is an `IFS1*`/`OFS1*`/`IFD1*`/`OFD1*`
+  primitive or lies in an I/O logic block (detail
+  `registers=<n> io=<registers>`).
+- Libero: the flow also runs PLACEROUTE, timing driven with the case
+  clocks and with I/O register combining on (`IOREG_COMBINING`, set after
+  synthesis; place and route combines registers into I/O registers only in
+  timing-driven mode). The resource table of the place-and-route log, which
+  must state `I/O Register Combining : ON`, must count no
+  `I/O Register Flip-Flops` (detail `registers=<n> io_registers=<n>`; the
+  table gives a count only, so the whole design is checked).
+
+On every tool a chain with no register found fails the check (`placed=0`,
+`registers=0`): there is nothing to check.
 
 Synplify warns (MT420, MT529) about clocks it has to infer, naming the
 source file; the runner gives it the case clocks (`create_clock` in a
@@ -282,7 +317,7 @@ netlist or the report is complete; otherwise the check fails with an
 | Diamond `chain:*` | The `ldbanno` netlist exists, is not empty, has the top module and at least one register below it (traversed from the top), and is closed (`endmodule`). Registers inside an I/O logic block (`<port>_MGIOL`), in a wrapper or directly, count as I/O registers. |
 | Diamond `registers`, `no_shift_register`, `constraints:valid` | The map report starts with its title, has the Design Summary with every resource line read, reports 0 errors and ends with the run time summary. |
 | Diamond `no_warnings` | Synplify: the log has the `#Build: Synplify` line, no `@E:` line and ends with the closing banner. LSE: the log has the version line, no `ERROR -` line and the LSE elapsed time. |
-| Diamond constraint and `timing:*` checks | The TRACE report has its setup and hold parts, each with its report summary, clock-domain analysis and complete timing summary; every preference section states its items scored and both parts list the same preferences; the report ends with the complete setup-and-hold summary. Each timing preference lists as many paths as it scores (up to the `-v` limit), so a path that is not listed is not timed. An untimed path also needs positive evidence of the reason (below). |
+| Diamond constraint and `timing:*` checks | The setup and the hold analysis of the TRACE report are validated on their own: run header, report summary, clock-domain analysis, timing summary with timing errors, score, cumulative slack and coverage, every preference section with its items-scored line, as many listed paths as it scores (up to the item limit) and timing errors that add up to the summary. Both analyses must then agree (run header apart from the speed grade, global preferences, preferences and scores, listed paths within the item limit, clock domains, coverage) and match the final setup-and-hold summary, which must end the report with two complete rules. A cut, spliced or edited report fails every Diamond constraint and timing check. |
 | Libero `chain:*`, `registers`, `no_shift_register` | The Synplify netlist exists, is not empty and has the top module with at least one cell, and the Synplify log is complete (as for Diamond). |
 | Libero constraint checks | The SmartTime script wrote its check file with every expected check (objects and application of each constraint, and the listing); each missing check fails with an `LM_ERROR`. |
 | Every case | `reports/lm_checks.txt` reports every check the case defines; a missing check is an `LM_ERROR`. |
@@ -465,11 +500,99 @@ leaves it untimed, and the complete report must state that reason:
 | `unrelated` | The clock-domain analysis reports the transfer between the two clock ports of `clocks = [source, destination]` as not reported because the domains are unrelated. |
 | `blocked` | A `BLOCK` preference lists the path as blocked. |
 
+Both analyses must agree: a path listed under a timing preference in one
+analysis only, or evidence stated in one analysis only, fails the check
+with an `LM_ERROR`. A constraint or a positive `preference_checks` entry
+must score items in the setup and in the hold analysis (detail
+`items_scored=setup:<n> hold:<n>`); a `MAXDELAY ... MIN` preference is
+therefore checked for both its maximum and its minimum delay.
+
 `preference_checks` lists preferences of
 `lpf_lines` that TRACE must report, `{ label, preference, scored }` with
 `scored = "positive"` (every occurrence scores items: applied) or
 `"zero"` (present, but every occurrence scores 0 items: overridden), as
 check `preference:<label>`.
+
+### CDC constraint files
+
+A case with `constraint_files = true` loads the LogiMentor CDC constraint
+files of `constraints/` (see `constraints/README.md`) for the roles in
+`constraint_roles` (`s1`, `dst`, `rst`), in addition to its other
+constraints:
+
+- Vivado and Quartus: the procedural file is one item,
+  `constraint:lm_util_cdc:file:applied` (it loads without a Tcl error)
+  and `constraint:lm_util_cdc:file:log`: the list `::lmcdc::log` of the
+  constraints it applied must equal `constraint_log.vivado` or
+  `constraint_log.quartus` of the case, entry by entry. Each entry names
+  the register group (`group=`), the clock sets (`clk_m_a+clk_m_b` for a
+  multiplexed clock) and the bit counts (`from=`, `to=`), so the log is
+  the exact set of constrained endpoints: a missing, duplicated or
+  changed constraint, a wrong value or a wrong count fails. The log is
+  compared as a multiset: the order of the entries is irrelevant, and each
+  entry counts as many times as it occurs. The order of application
+  carries no meaning, because the CDC constraints do not overlap: each
+  path from a launch register group to a first-stage or capture group
+  gets exactly one set of commands, and the reset false paths end at pins
+  that no other command constrains. Input ports
+  (`input_port`) and same-clock pairs (`same_clock`) are logged without a
+  constraint. A case whose file must stop with an `lmcdc:` error declares
+  an empty log and the expected failure of `applied`
+  (`neg_cdc_clocks_unresolved`), or, on Quartus, where the error stops the
+  Fitter, the expected tool errors (`neg_cdc_clocks_unresolved_quartus`).
+  The exceptions of the log count towards `constraints:listed`; Quartus
+  reads the file as an `SDC_FILE` after the project SDC. With
+  `set_net_delay` in the log, the case declares `quartus_net_delays`: one
+  group per `set_net_delay` entry, with its `bound` and its exact
+  `"source -> destination"` register pairs, written from the design (level
+  names without entities, `/` separators). The groups must agree with the
+  log in bound and net count. `constraints:net_delay_met` reads
+  `report_net_delay` on the fitted design: each constraint with its bound
+  and the source and destination of every net must match one declared
+  group exactly, each pair as many times as declared, with no negative
+  slack. A pair of the same clock, or one bus bit listed twice in place of
+  another, fails even though the bounds and counts are unchanged.
+- Libero and Diamond: the template is filled in as a consumer would. The
+  runner keeps the sections of the listed roles, and `<max_delay_ns>` is
+  the shortest case clock period. The resulting commands are labelled
+  `lm_util_cdc:<n>` and checked like constraint examples (`objects`,
+  `applied`, `listed`; `applied` and `scored` on Diamond). An unknown
+  placeholder or a missing section is an error.
+- `constraints:endpoints` (Libero and Diamond, roles `s1` or `dst`): the
+  registers constrained by the template must be exactly
+  `constraint_endpoints.<key>` of the case (keys `libero`,
+  `diamond_synplify`, `diamond_lse`, or `diamond`). On Diamond, the
+  destinations listed under the template preferences, in the setup and in
+  the hold analysis, with as many listed paths as items scored. On Libero,
+  `list_paths` (CSV) between every ordered pair of case clocks
+  (`reports/smarttime_cdc_paths.txt`): every path into an `_lmcdc_`
+  register must start at the `CLK` pin of an `_lmcdc_src` register, with a
+  required time equal to the template value in the max analysis and equal
+  to the hold time (a 0 ns minimum delay) in the min analysis.
+- `constraints:unconstrained` (Libero): the `_lmcdc_` pins that the
+  place-and-route constraint coverage report lists as setup and as hold
+  unconstrained must be exactly `unconstrained_pins` of the case, such as
+  the first stage driven by an input pin, which gets no CDC delay
+  requirement (R154).
+- `constraints:input_paths_nc` (Libero, roles `s1` or `dst`): the paths
+  from input pins into `_lmcdc_` registers, from `list_paths` of every case
+  clock (external setup in the max analysis, external hold in the min
+  analysis, `reports/smarttime_input_paths.txt`) and from the External
+  Setup sets of the timing report, must end exactly at
+  `unconstrained_pins`, each with no required time and no slack (N/C).
+  Every entry counts: a pin listed twice in one source fails if either
+  entry has a required time or a slack, and a numeric slack fails even
+  without a required time. The coverage report alone does not show it: with the earlier template, whose
+  s1 window started at the case clocks, SmartTime gave the input pin path
+  the CDC bound while the coverage report still listed the pin as
+  unconstrained (archived in `tools/tests/data/libero/defective_cdc_bits/`).
+
+`clock_lines.vivado` and `clock_lines.quartus` add clock commands after
+the case clocks, such as `create_generated_clock` for a clock divided or
+multiplexed in the fabric (`cdc_clocks`); such a case lists its tools.
+`clock_line_exceptions.<tool>` declares the exception rows these commands
+add to `constraints:listed` (Vivado lists a physically exclusive clock
+group as one row per direction).
 
 Cases can also restrict themselves to some tools with `tools`, and an
 observation case can list checks that must pass in `expect_passed_checks`
@@ -524,6 +647,33 @@ Findings:
   accepts a pin only as a physical component pin (`BLOCK COMP ... PIN`),
   which is not stable across designs.
 - `BLOCK RESETPATHS` does not remove any of these paths.
+
+The LogiMentor Diamond constraint file therefore has no active reset
+preference. For related clocks it gives a commented recipe that blocks the
+path from the consumer's own reset source only:
+`BLOCK PATH FROM CELL "<consumer reset source>" TO CELL "*_lmcdc_rst*";`.
+The case `cdc_reset_related_block_from` (fixture
+`fixtures/lm_synth_cdc_reset.vhd`, Synplify Pro and LSE) checks that this
+preference scores items in both analyses, that the assertion path from the
+other clock is blocked, and that the paths between the stages and the
+recovery paths stay timed; `cdc_reset` checks the same timed paths with
+unrelated clocks and a pad source, where TRACE times no assertion path.
+
+With the default GSR inference, Map can implement the clear of a reset
+synchronizer, or its synchronized output, through the global set/reset
+network, which TRACE does not time. GSR inference off is therefore
+mandatory with `lm_util_cdc_reset` (`constraints/README.md`). Every Diamond
+case whose design contains a reset synchronizer (`lm_util_cdc_reset` or
+`_lmcdc_rst` stages in its files) checks `gsr:not_used` in the map report:
+`Number of GSRs: 0` and no GSR control signal (detail
+`gsrs=<n> inferred=<signal>`). `cdc_reset_fanout` (fixture
+`fixtures/lm_synth_cdc_reset_fanout.vhd`) drives the asynchronous reset of
+64 registers from `rst_n_o`: with GSR inference off the check passes and
+TRACE times the recovery paths from the last stage, in setup and hold. The
+observation case `cdc_reset_fanout_gsr_default` runs the same design with
+Diamond's defaults: Map makes the synchronized reset the GSR control
+signal and TRACE times no recovery path any more (its two expected
+failures). In `diamond_rst_default` Map takes the pin reset instead.
 
 ## Sensitive Cases
 

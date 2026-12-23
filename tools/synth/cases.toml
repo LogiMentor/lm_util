@@ -12,7 +12,7 @@ files = [
 # expressions). The attribute block of a CDC unit carries the attributes of
 # every tool; a tool that does not know one of them may say so.
 [allowed_warnings]
-quartus = ['^Warning \(10335\): Unrecognized synthesis attribute "(async_reg|shreg_extract|syn_srlstyle|syn_useioff)"']
+quartus = ['^Warning \(10335\): Unrecognized synthesis attribute "(async_reg|shreg_extract|iob|syn_srlstyle|syn_useioff)"']
 
 [[cases]]
 name = "delay_shift_reg_32x8"
@@ -198,7 +198,7 @@ no_warnings = ["src/lm_util_lfsr.vhd"]
 name = "ccd_resync_2ff"
 entity = "lm_util_ccd_resync"
 category = "cdc"
-description = "Two-stage single-bit synchronizer. On Diamond with Synplify Pro the deprecated unit, which has no syn_useioff attribute, has its stages next to the ports packed into I/O registers: the first stage into the input register, the last stage into the output register."
+description = "Two-stage single-bit synchronizer. On Diamond with Synplify Pro the deprecated unit, which has no syn_useioff attribute, has its stages next to the ports packed into I/O registers: the first stage into the input register, the last stage into the output register. The chain cell-type check and the I/O register check both report these stages."
 tags = ["cdc", "ff-chain", "no-srl"]
 generics = { g_meta_levels = 2 }
 ports = [
@@ -219,12 +219,13 @@ constraint_tools = ["vivado", "quartus"]
 
 [cases.expect_failed_checks.diamond_synplify]
 "chain:din_meta:cell_type" = 'not_slice_ff=ccd_din_o_MGIOL/inst_dut_s_din_metaio\[1\]\(FD1P3DX,io_logic\),ccd_din_i_MGIOL/inst_dut_s_din_metaio\[0\]\(IFS1P3DX,io_logic\)'
+"chains:no_io_register" = 'registers=2 io=ccd_din_o_MGIOL/inst_dut_s_din_metaio\[1\]\(FD1P3DX\),ccd_din_i_MGIOL/inst_dut_s_din_metaio\[0\]\(IFS1P3DX\)'
 
 [[cases]]
 name = "ccd_resync_4ff"
 entity = "lm_util_ccd_resync"
 category = "cdc"
-description = "Four-stage synchronizer, long enough for shift-register packing without the attributes. On Diamond with Synplify Pro the deprecated unit, which has no syn_useioff attribute, has its stages next to the ports packed into I/O registers: the first stage into the input register, the last stage into the output register."
+description = "Four-stage synchronizer, long enough for shift-register packing without the attributes. On Diamond with Synplify Pro the deprecated unit, which has no syn_useioff attribute, has its stages next to the ports packed into I/O registers: the first stage into the input register, the last stage into the output register. The chain cell-type check and the I/O register check both report these stages."
 tags = ["cdc", "ff-chain", "no-srl"]
 generics = { g_meta_levels = 4 }
 ports = [
@@ -245,12 +246,13 @@ constraint_tools = ["vivado", "quartus"]
 
 [cases.expect_failed_checks.diamond_synplify]
 "chain:din_meta:cell_type" = 'not_slice_ff=ccd_din_o_MGIOL/inst_dut_s_din_metaio\[3\]\(FD1P3DX,io_logic\),ccd_din_i_MGIOL/inst_dut_s_din_metaio\[0\]\(IFS1P3DX,io_logic\)'
+"chains:no_io_register" = 'registers=4 io=ccd_din_o_MGIOL/inst_dut_s_din_metaio\[3\]\(FD1P3DX\),ccd_din_i_MGIOL/inst_dut_s_din_metaio\[0\]\(IFS1P3DX\)'
 
 [[cases]]
 name = "ccd_sync_bus_8"
 entity = "lm_util_ccd_sync_bus"
 category = "cdc"
-description = "Request/ready bus transfer: two lm_util_ccd_resync instances. On Diamond with Synplify Pro the deprecated unit, which has no syn_useioff attribute, has its stages next to the ports packed into I/O registers: the first stage of the request synchronizer into the input register of out_req_i."
+description = "Request/ready bus transfer: two lm_util_ccd_resync instances. On Diamond with Synplify Pro the deprecated unit, which has no syn_useioff attribute, has its stages next to the ports packed into I/O registers: the first stage of the request synchronizer into the input register of out_req_i. The chain cell-type check and the I/O register check both report these stages."
 tags = ["cdc", "ff-chain", "no-srl"]
 generics = { g_bus_width = 8, g_meta_levels = 2 }
 ports = [
@@ -275,6 +277,7 @@ constraint_tools = ["vivado", "quartus"]
 
 [cases.expect_failed_checks.diamond_synplify]
 "chain:din_meta:cell_type" = 'not_slice_ff=out_req_i_MGIOL/inst_dut_inst_resync_req_s_din_metaio\[0\]\(IFS1P3DX,io_logic\)'
+"chains:no_io_register" = 'registers=4 io=out_req_i_MGIOL/inst_dut_inst_resync_req_s_din_metaio\[0\]\(IFS1P3DX\)'
 
 [[cases]]
 name = "ccd_sync_pulse_3"
@@ -307,7 +310,7 @@ constraint_tools = ["vivado", "quartus"]
 name = "async_reset_2ff"
 entity = "lm_util_async_reset"
 category = "reset"
-description = "Asynchronous assertion and synchronous release reset synchronizer. On Diamond with Synplify Pro the deprecated unit, which has no syn_useioff attribute, has its stages next to the ports packed into I/O registers: the last stage into the output register of rst_n_o."
+description = "Asynchronous assertion and synchronous release reset synchronizer. On Diamond with Synplify Pro the deprecated unit, which has no syn_useioff attribute, has its stages next to the ports packed into I/O registers: the last stage into the output register of rst_n_o. The chain cell-type check and the I/O register check both report these stages."
 tags = ["cdc", "reset", "ff-chain", "no-srl"]
 generics = { g_delay_len = 2, g_rst_lvl = "'0'" }
 ports = [
@@ -327,12 +330,13 @@ constraint_tools = ["vivado", "quartus"]
 
 [cases.expect_failed_checks.diamond_synplify]
 "chain:resync:cell_type" = 'not_slice_ff=rst_n_o_MGIOL/inst_dut_s_resync_regio\[1\]\(FD1P3DX,io_logic\)'
+"chains:no_io_register" = 'registers=2 io=rst_n_o_MGIOL/inst_dut_s_resync_regio\[1\]\(FD1P3DX\)'
 
 [[cases]]
 name = "async_reset_4ff"
 entity = "lm_util_async_reset"
 category = "reset"
-description = "Four-stage reset synchronizer, long enough for shift-register packing without the attributes. On Diamond with Synplify Pro the deprecated unit, which has no syn_useioff attribute, has its stages next to the ports packed into I/O registers: the last stage into the output register of rst_n_o."
+description = "Four-stage reset synchronizer, long enough for shift-register packing without the attributes. On Diamond with Synplify Pro the deprecated unit, which has no syn_useioff attribute, has its stages next to the ports packed into I/O registers: the last stage into the output register of rst_n_o. The chain cell-type check and the I/O register check both report these stages."
 tags = ["cdc", "reset", "ff-chain", "no-srl"]
 generics = { g_delay_len = 4, g_rst_lvl = "'0'" }
 ports = [
@@ -352,6 +356,7 @@ constraint_tools = ["vivado", "quartus"]
 
 [cases.expect_failed_checks.diamond_synplify]
 "chain:resync:cell_type" = 'not_slice_ff=rst_n_o_MGIOL/inst_dut_s_resync_regio\[3\]\(FD1P3DX,io_logic\)'
+"chains:no_io_register" = 'registers=4 io=rst_n_o_MGIOL/inst_dut_s_resync_regio\[3\]\(FD1P3DX\)'
 
 [[cases]]
 name = "clock_measure_16"
@@ -464,7 +469,7 @@ expect_passed_checks = { vivado = ["constraint:lm_util_ccd_sync_bus:1:objects", 
 name = "diamond_rst_default"
 entity = "lm_synth_diamond_rst"
 category = "cdc"
-description = "Reset synchronizer assertion under Diamond's default preferences and GSR inference."
+description = "Reset synchronizer assertion under Diamond's default preferences and GSR inference. Map infers the pin reset arst_n_i as the GSR control signal (gsr:not_used fails with it, the expected failure); with one load per synchronizer the paths checked here keep their timing."
 tags = ["cdc", "reset", "diamond"]
 tools = ["diamond"]
 extra_files = ["tools/synth/fixtures/lm_synth_diamond_rst.vhd"]
@@ -489,6 +494,9 @@ timing_timed = [
   { label = "rst_recovery", from = "*s_r_lmcdc_rst*", to = "*s_r_q*" },
   { label = "pad_rst_recovery", from = "*s_p_lmcdc_rst*", to = "*s_p_q*" },
 ]
+
+[cases.expect_failed_checks.diamond]
+"gsr:not_used" = 'gsrs=1 inferred=arst_n_i_c'
 
 [[cases]]
 name = "diamond_rst_gsr_off"
@@ -699,6 +707,384 @@ chains = [{ label = "bit", signals = ["s_bit_lmcdc_s1", "s_bit_lmcdc_sn"], regis
 constraints = ["tools/synth/fixtures/lm_synth_cdc_fixture.vhd"]
 
 # ---------------------------------------------------------------------------
+# lm_util_cdc units with the LogiMentor CDC constraint files (constraints/).
+# constraint_files = true loads the file of each vendor: the procedural
+# Vivado and Quartus files as one item (checks constraint:lm_util_cdc:file:
+# applied and :log, the exact list of constraints the file applies, given
+# by constraint_log), the Libero and Diamond templates filled in for the
+# case clocks with the sections of constraint_roles (checks per command, as
+# for the examples above). Every case with chains also checks
+# chains:no_io_register: no synchronizer stage in an I/O register.
+# ---------------------------------------------------------------------------
+
+[[cases]]
+name = "cdc_bits"
+entity = "lm_synth_cdc_bits"
+category = "cdc"
+description = "lm_util_cdc_bits between two unrelated clocks: four bits from a consumer launch register (two stages) and one input pin (three stages), outputs on pins, with the LogiMentor CDC constraint files."
+tags = ["cdc", "constraints", "cdc-bits"]
+extra_files = ["tools/synth/fixtures/lm_synth_cdc_bits.vhd"]
+ports = [
+  "clk_a_i : in std_logic",
+  "clk_b_i : in std_logic",
+  "data_a_i : in std_logic_vector(3 downto 0)",
+  "bit_i : in std_logic",
+  "data_b_o : out std_logic_vector(3 downto 0)",
+  "bit_b_o : out std_logic",
+]
+clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
+no_shift_register = true
+no_warnings = ["tools/synth/fixtures/lm_synth_cdc_bits.vhd", "src/lm_util_cdc_bits.vhd"]
+chains = [{ label = "data", signals = ["s_data_lmcdc_s1", "s_data_lmcdc_sn"], registers = 11 }]
+lpf_lines = ["BLOCK RESETPATHS;", "BLOCK ASYNCPATHS;"]
+constraint_files = true
+constraint_roles = ["s1"]
+# the pin-driven stage of inst_pad has no launch register: no CDC window
+unconstrained_pins = ["inst_dut/inst_pad/s_data_lmcdc_s1[0]:D"]
+
+[cases.constraint_endpoints]
+libero = ["inst_dut/inst_bus/s_data_lmcdc_s1[0]", "inst_dut/inst_bus/s_data_lmcdc_s1[1]", "inst_dut/inst_bus/s_data_lmcdc_s1[2]", "inst_dut/inst_bus/s_data_lmcdc_s1[3]"]
+diamond_synplify = ["inst_dut/inst_bus/s_data_lmcdc_s1[0]", "inst_dut/inst_bus/s_data_lmcdc_s1[1]", "inst_dut/inst_bus/s_data_lmcdc_s1[2]", "inst_dut/inst_bus/s_data_lmcdc_s1[3]"]
+diamond_lse = ["inst_dut/inst_bus/s_data_lmcdc_s1_i0", "inst_dut/inst_bus/s_data_lmcdc_s1_i1", "inst_dut/inst_bus/s_data_lmcdc_s1_i2", "inst_dut/inst_bus/s_data_lmcdc_s1_i3"]
+
+[cases.constraint_log]
+vivado = [
+  "input_port ->clk_clk_b_i from=1 to=1 group=inst_dut/inst_pad/gen_sync.s_data_lmcdc_s1",
+  "set_max_delay -datapath_only 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4 group=inst_dut/inst_bus/gen_sync.s_data_lmcdc_s1",
+  "set_bus_skew 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4 group=inst_dut/s_data_lmcdc_src",
+]
+quartus = [
+  "input_port ->clk_clk_b_i from=1 to=1 group=lm_synth_cdc_bits:inst_dut|lm_util_cdc_bits:inst_pad|s_data_lmcdc_s1",
+  "set_max_delay 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4 group=lm_synth_cdc_bits:inst_dut|lm_util_cdc_bits:inst_bus|s_data_lmcdc_s1",
+  "set_min_delay 0.000 clk_clk_a_i->clk_clk_b_i from=4 to=4 group=lm_synth_cdc_bits:inst_dut|lm_util_cdc_bits:inst_bus|s_data_lmcdc_s1",
+  "set_net_delay -max 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4 group=lm_synth_cdc_bits:inst_dut|lm_util_cdc_bits:inst_bus|s_data_lmcdc_s1",
+  "set_max_skew 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4 group=lm_synth_cdc_bits:inst_dut|s_data_lmcdc_src",
+]
+
+# set_net_delay pairs of the fitted design, written from the fixture
+[[cases.quartus_net_delays]]
+bound = 7.300
+pairs = [
+  "inst_dut/s_data_lmcdc_src[0] -> inst_dut/inst_bus/s_data_lmcdc_s1[0]",
+  "inst_dut/s_data_lmcdc_src[1] -> inst_dut/inst_bus/s_data_lmcdc_s1[1]",
+  "inst_dut/s_data_lmcdc_src[2] -> inst_dut/inst_bus/s_data_lmcdc_s1[2]",
+  "inst_dut/s_data_lmcdc_src[3] -> inst_dut/inst_bus/s_data_lmcdc_s1[3]",
+]
+
+[[cases]]
+name = "cdc_clocks"
+entity = "lm_synth_cdc_clocks"
+category = "cdc"
+description = "lm_util_cdc_bits between a generated clock (clk_a_i divided by two in the fabric, clk_c) and a multiplexed clock (clk_a_i or clk_b_i, clk_m), with the procedural constraint files of Vivado and Quartus."
+tags = ["cdc", "constraints", "cdc-bits"]
+tools = ["vivado", "quartus"]
+extra_files = ["tools/synth/fixtures/lm_synth_cdc_clocks.vhd"]
+ports = [
+  "clk_a_i : in std_logic",
+  "clk_b_i : in std_logic",
+  "sel_i : in std_logic",
+  "data_a_i : in std_logic_vector(3 downto 0)",
+  "data_m_i : in std_logic_vector(1 downto 0)",
+  "bit_c_i : in std_logic",
+  "bit_b_i : in std_logic",
+  "bit_i : in std_logic",
+  "am_o : out std_logic_vector(3 downto 0)",
+  "mc_o : out std_logic_vector(1 downto 0)",
+  "cb_o : out std_logic",
+  "bb_o : out std_logic",
+  "pad_o : out std_logic",
+]
+clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
+chains = [{ label = "data", signals = ["s_data_lmcdc_s1", "s_data_lmcdc_sn"], registers = 18 }]
+constraint_files = true
+constraint_roles = ["s1"]
+
+[cases.clock_lines]
+vivado = [
+  "create_generated_clock -name clk_c -source [get_ports clk_a_i] -divide_by 2 [get_pins -hier -filter {NAME =~ */s_div_reg/Q}]",
+  "create_generated_clock -name clk_m_a -source [get_ports clk_a_i] -divide_by 1 [get_pins -leaf -of_objects [get_nets -hier -filter {NAME =~ */s_clk_m}] -filter {DIRECTION == OUT}]",
+  "create_generated_clock -name clk_m_b -source [get_ports clk_b_i] -master_clock [get_clocks clk_clk_b_i] -divide_by 1 -add [get_pins -leaf -of_objects [get_nets -hier -filter {NAME =~ */s_clk_m}] -filter {DIRECTION == OUT}]",
+  "set_clock_groups -physically_exclusive -group [get_clocks clk_m_a] -group [get_clocks clk_m_b]",
+]
+quartus = [
+  "create_generated_clock -name clk_c -source [get_ports {clk_a_i}] -divide_by 2 [get_registers {*|s_div}]",
+  "create_generated_clock -name clk_m_a -source [get_ports {clk_a_i}] [get_pins {*|s_clk_m|combout}]",
+  "create_generated_clock -name clk_m_b -source [get_ports {clk_b_i}] -add [get_pins {*|s_clk_m|combout}]",
+  "set_clock_groups -physically_exclusive -group [get_clocks {clk_m_a}] -group [get_clocks {clk_m_b}]",
+]
+
+# Vivado lists the physically exclusive group of clk_m_a and clk_m_b as one
+# exception row per direction
+[cases.clock_line_exceptions]
+vivado = 2
+
+[cases.constraint_log]
+vivado = [
+  "input_port ->clk_c from=1 to=1 group=inst_dut/inst_pad/gen_sync.s_data_lmcdc_s1",
+  "same_clock clk_clk_b_i from=1 to=1 group=inst_dut/inst_bb/gen_sync.s_data_lmcdc_s1",
+  "set_max_delay -datapath_only 7.300 clk_c->clk_clk_b_i from=1 to=1 group=inst_dut/inst_cb/gen_sync.s_data_lmcdc_s1",
+  "set_max_delay -datapath_only 7.300 clk_clk_a_i->clk_m_a+clk_m_b from=4 to=4 group=inst_dut/inst_am/gen_sync.s_data_lmcdc_s1",
+  "set_max_delay -datapath_only 7.300 clk_m_a+clk_m_b->clk_c from=2 to=2 group=inst_dut/inst_mc/gen_sync.s_data_lmcdc_s1",
+  "set_bus_skew 7.300 clk_clk_a_i->clk_m_a+clk_m_b from=4 to=4 group=inst_dut/s_a_lmcdc_src",
+  "set_bus_skew 7.300 clk_m_a+clk_m_b->clk_c from=2 to=2 group=inst_dut/s_m_lmcdc_src",
+]
+quartus = [
+  "input_port ->clk_c from=1 to=1 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_pad|s_data_lmcdc_s1",
+  "same_clock clk_clk_b_i from=1 to=1 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_bb|s_data_lmcdc_s1",
+  "set_max_delay 7.300 clk_c->clk_clk_b_i from=1 to=1 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_cb|s_data_lmcdc_s1",
+  "set_max_delay 7.300 clk_clk_a_i->clk_m_a+clk_m_b from=4 to=4 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_am|s_data_lmcdc_s1",
+  "set_max_delay 7.300 clk_m_a+clk_m_b->clk_c from=2 to=2 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_mc|s_data_lmcdc_s1",
+  "set_min_delay 0.000 clk_c->clk_clk_b_i from=1 to=1 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_cb|s_data_lmcdc_s1",
+  "set_min_delay 0.000 clk_clk_a_i->clk_m_a+clk_m_b from=4 to=4 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_am|s_data_lmcdc_s1",
+  "set_min_delay 0.000 clk_m_a+clk_m_b->clk_c from=2 to=2 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_mc|s_data_lmcdc_s1",
+  "set_net_delay -max 7.300 clk_c->clk_clk_b_i from=1 to=1 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_cb|s_data_lmcdc_s1",
+  "set_net_delay -max 7.300 clk_clk_a_i->clk_m_a+clk_m_b from=4 to=4 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_am|s_data_lmcdc_s1",
+  "set_net_delay -max 7.300 clk_m_a+clk_m_b->clk_c from=2 to=2 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_mc|s_data_lmcdc_s1",
+  "set_max_skew 7.300 clk_clk_a_i->clk_m_a+clk_m_b from=4 to=4 group=lm_synth_cdc_clocks:inst_dut|s_a_lmcdc_src",
+  "set_max_skew 7.300 clk_m_a+clk_m_b->clk_c from=2 to=2 group=lm_synth_cdc_clocks:inst_dut|s_m_lmcdc_src",
+]
+
+# set_net_delay pairs of the fitted design, written from the fixture
+[[cases.quartus_net_delays]]
+bound = 7.300
+pairs = [
+  "inst_dut/s_c_lmcdc_src -> inst_dut/inst_cb/s_data_lmcdc_s1[0]",
+]
+[[cases.quartus_net_delays]]
+bound = 7.300
+pairs = [
+  "inst_dut/s_a_lmcdc_src[0] -> inst_dut/inst_am/s_data_lmcdc_s1[0]",
+  "inst_dut/s_a_lmcdc_src[1] -> inst_dut/inst_am/s_data_lmcdc_s1[1]",
+  "inst_dut/s_a_lmcdc_src[2] -> inst_dut/inst_am/s_data_lmcdc_s1[2]",
+  "inst_dut/s_a_lmcdc_src[3] -> inst_dut/inst_am/s_data_lmcdc_s1[3]",
+]
+[[cases.quartus_net_delays]]
+bound = 7.300
+pairs = [
+  "inst_dut/s_m_lmcdc_src[0] -> inst_dut/inst_mc/s_data_lmcdc_s1[0]",
+  "inst_dut/s_m_lmcdc_src[1] -> inst_dut/inst_mc/s_data_lmcdc_s1[1]",
+]
+
+[[cases]]
+name = "cdc_reset"
+entity = "lm_synth_cdc_reset"
+category = "cdc"
+description = "Two lm_util_cdc_reset instances in clk_b_i, cleared by an input pin (two stages, output also on a pin) and by a register of the unrelated clock clk_a_i (three stages), with the LogiMentor CDC constraint files. Diamond needs no preference: the pin path is not timed under BLOCK ASYNCPATHS and the clk_a_i path is between unrelated clocks; the paths between the stages and the recovery paths stay timed. GSR inference is off on Diamond: otherwise Map may move the clear of one synchronizer onto the GSR network, which TRACE does not time either."
+tags = ["cdc", "reset", "constraints", "cdc-reset"]
+extra_files = ["tools/synth/fixtures/lm_synth_cdc_reset.vhd"]
+ports = [
+  "clk_a_i : in std_logic",
+  "clk_b_i : in std_logic",
+  "arst_n_i : in std_logic",
+  "din_a_i : in std_logic",
+  "din_b_i : in std_logic",
+  "q_pad_o : out std_logic",
+  "q_reg_o : out std_logic",
+  "rst_pad_n_o : out std_logic",
+]
+clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
+no_shift_register = true
+no_warnings = ["tools/synth/fixtures/lm_synth_cdc_reset.vhd", "src/lm_util_cdc_reset.vhd"]
+chains = [{ label = "rst", signals = ["s_rst_lmcdc_rst"], registers = 5 }]
+diamond_strategy = { map_infer_gsr = false, lse_force_gsr = "No" }
+lpf_lines = ["BLOCK RESETPATHS;", "BLOCK ASYNCPATHS;"]
+constraint_files = true
+constraint_roles = ["rst"]
+timing_untimed = [
+  { label = "pad_to_rst", from = "arst_n_i", to = "*_lmcdc_rst*", because = "asyncpaths" },
+  { label = "clk_a_to_rst", from = "*s_a_q*", to = "*_lmcdc_rst*", because = "unrelated", clocks = ["clk_a_i", "clk_b_i"] },
+]
+timing_timed = [
+  { label = "pad_rst_stages", from = "*inst_pad*_lmcdc_rst*", to = "*inst_pad*_lmcdc_rst*" },
+  { label = "reg_rst_stages", from = "*inst_reg*_lmcdc_rst*", to = "*inst_reg*_lmcdc_rst*" },
+  { label = "pad_rst_recovery", from = "*inst_pad*_lmcdc_rst*", to = "*s_p_q*" },
+  { label = "reg_rst_recovery", from = "*inst_reg*_lmcdc_rst*", to = "*s_r_q*" },
+]
+
+[cases.constraint_log]
+vivado = ["set_false_path to=5"]
+quartus = ["set_false_path to=5"]
+
+[[cases]]
+name = "cdc_reset_related_block_from"
+entity = "lm_synth_cdc_reset"
+category = "cdc"
+description = "lm_util_cdc_reset cleared by a register of a related clock (CLKSKEWDIFF), with the related-clocks recipe of constraints/diamond/lm_util_cdc.lpf for the consumer's reset source s_a_q: BLOCK PATH FROM CELL \"*s_a_q*\" TO CELL \"*_lmcdc_rst*\". The BLOCK removes only the assertion path from s_a_q; the paths between the stages and the recovery paths stay timed."
+tags = ["cdc", "reset", "diamond", "cdc-reset"]
+tools = ["diamond"]
+extra_files = ["tools/synth/fixtures/lm_synth_cdc_reset.vhd"]
+ports = [
+  "clk_a_i : in std_logic",
+  "clk_b_i : in std_logic",
+  "arst_n_i : in std_logic",
+  "din_a_i : in std_logic",
+  "din_b_i : in std_logic",
+  "q_pad_o : out std_logic",
+  "q_reg_o : out std_logic",
+  "rst_pad_n_o : out std_logic",
+]
+clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
+diamond_strategy = { map_infer_gsr = false, lse_force_gsr = "No" }
+lpf_lines = [
+  "BLOCK RESETPATHS;",
+  "BLOCK ASYNCPATHS;",
+  "CLKSKEWDIFF CLKPORT \"clk_a_i\" CLKPORT \"clk_b_i\" 0.000000 ns;",
+  "BLOCK PATH FROM CELL \"*s_a_q*\" TO CELL \"*_lmcdc_rst*\";",
+]
+timing_untimed = [
+  { label = "pad_to_rst", from = "arst_n_i", to = "*_lmcdc_rst*", because = "asyncpaths" },
+  { label = "clk_a_to_rst", from = "*s_a_q*", to = "*_lmcdc_rst*", because = "blocked" },
+]
+timing_timed = [
+  { label = "pad_rst_stages", from = "*inst_pad*_lmcdc_rst*", to = "*inst_pad*_lmcdc_rst*" },
+  { label = "reg_rst_stages", from = "*inst_reg*_lmcdc_rst*", to = "*inst_reg*_lmcdc_rst*" },
+  { label = "pad_rst_recovery", from = "*inst_pad*_lmcdc_rst*", to = "*s_p_q*" },
+  { label = "reg_rst_recovery", from = "*inst_reg*_lmcdc_rst*", to = "*s_r_q*" },
+]
+preference_checks = [{ label = "block_from_source", preference = "BLOCK PATH FROM CELL \"*s_a_q*\" TO CELL \"*_lmcdc_rst*\";", scored = "positive" }]
+
+[[cases]]
+name = "cdc_collision"
+entity = "lm_synth_cdc_collision"
+category = "cdc"
+description = "Renamed wrapper that breaks R150: ordinary registers with an asynchronous pin reset inside instances labelled inst_wrap_lmcdc_rst and inst_wrap_lmcdc_s1, next to one lm_util_cdc_reset and one lm_util_cdc_bits. The procedural files match the token in the register leaf only: they constrain the two reset stages and the one bit crossing, exactly as without the wrappers, and the chain checks count only the unit registers."
+tags = ["cdc", "constraints", "cdc-bits", "cdc-reset"]
+tools = ["vivado", "quartus"]
+extra_files = ["tools/synth/fixtures/lm_synth_cdc_collision.vhd"]
+ports = [
+  "clk_a_i : in std_logic",
+  "clk_b_i : in std_logic",
+  "arst_n_i : in std_logic",
+  "din_a_i : in std_logic",
+  "din_b_i : in std_logic",
+  "bit_b_o : out std_logic",
+  "rst_n_o : out std_logic",
+  "q_rst_o : out std_logic",
+  "q_s1_o : out std_logic",
+]
+clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
+chains = [
+  { label = "bit", signals = ["s_data_lmcdc_s1", "s_data_lmcdc_sn"], registers = 2 },
+  { label = "rst", signals = ["s_rst_lmcdc_rst"], registers = 2 },
+]
+constraint_files = true
+constraint_roles = ["s1", "rst"]
+
+[cases.constraint_log]
+vivado = [
+  "set_max_delay -datapath_only 7.300 clk_clk_a_i->clk_clk_b_i from=1 to=1 group=inst_dut/inst_bits/gen_sync.s_data_lmcdc_s1",
+  "set_false_path to=2",
+]
+quartus = [
+  "set_max_delay 7.300 clk_clk_a_i->clk_clk_b_i from=1 to=1 group=lm_synth_cdc_collision:inst_dut|lm_util_cdc_bits:inst_bits|s_data_lmcdc_s1",
+  "set_min_delay 0.000 clk_clk_a_i->clk_clk_b_i from=1 to=1 group=lm_synth_cdc_collision:inst_dut|lm_util_cdc_bits:inst_bits|s_data_lmcdc_s1",
+  "set_net_delay -max 7.300 clk_clk_a_i->clk_clk_b_i from=1 to=1 group=lm_synth_cdc_collision:inst_dut|lm_util_cdc_bits:inst_bits|s_data_lmcdc_s1",
+  "set_false_path to=2",
+]
+
+# set_net_delay pairs of the fitted design, written from the fixture
+[[cases.quartus_net_delays]]
+bound = 7.300
+pairs = [
+  "inst_dut/s_a_lmcdc_src[0] -> inst_dut/inst_bits/s_data_lmcdc_s1[0]",
+]
+
+[[cases]]
+name = "cdc_src_groups"
+entity = "lm_synth_cdc_src_groups"
+category = "cdc"
+description = "Two multi-bit launch register groups in different clock domains: s_a_lmcdc_src (clk_a_i) into lm_util_cdc_bits on clk_b_i, and s_c_lmcdc_src (clk_c_i), whose crossing leaves the device through output pins. clk_c_i reaches no other register, so its clock is first resolved while the skew bounds are planned, after the group of clk_a_i: the procedural files must resolve it from the clock targets and apply exactly the constraints of the one crossing."
+tags = ["cdc", "constraints", "cdc-bits"]
+tools = ["vivado", "quartus"]
+extra_files = ["tools/synth/fixtures/lm_synth_cdc_src_groups.vhd"]
+ports = [
+  "clk_a_i : in std_logic",
+  "clk_b_i : in std_logic",
+  "clk_c_i : in std_logic",
+  "data_a_i : in std_logic_vector(1 downto 0)",
+  "data_c_i : in std_logic_vector(1 downto 0)",
+  "ab_o : out std_logic_vector(1 downto 0)",
+  "data_c_o : out std_logic_vector(1 downto 0)",
+]
+clocks = { clk_a_i = 10.0, clk_b_i = 7.3, clk_c_i = 6.0 }
+chains = [{ label = "data", signals = ["s_data_lmcdc_s1", "s_data_lmcdc_sn"], registers = 4 }]
+constraint_files = true
+constraint_roles = ["s1"]
+
+[cases.constraint_log]
+vivado = [
+  "set_max_delay -datapath_only 7.300 clk_clk_a_i->clk_clk_b_i from=2 to=2 group=inst_dut/inst_ab/gen_sync.s_data_lmcdc_s1",
+  "set_bus_skew 7.300 clk_clk_a_i->clk_clk_b_i from=2 to=2 group=inst_dut/s_a_lmcdc_src",
+]
+quartus = [
+  "set_max_delay 7.300 clk_clk_a_i->clk_clk_b_i from=2 to=2 group=lm_synth_cdc_src_groups:inst_dut|lm_util_cdc_bits:inst_ab|s_data_lmcdc_s1",
+  "set_min_delay 0.000 clk_clk_a_i->clk_clk_b_i from=2 to=2 group=lm_synth_cdc_src_groups:inst_dut|lm_util_cdc_bits:inst_ab|s_data_lmcdc_s1",
+  "set_net_delay -max 7.300 clk_clk_a_i->clk_clk_b_i from=2 to=2 group=lm_synth_cdc_src_groups:inst_dut|lm_util_cdc_bits:inst_ab|s_data_lmcdc_s1",
+  "set_max_skew 7.300 clk_clk_a_i->clk_clk_b_i from=2 to=2 group=lm_synth_cdc_src_groups:inst_dut|s_a_lmcdc_src",
+]
+
+# set_net_delay pairs of the fitted design, written from the fixture
+[[cases.quartus_net_delays]]
+bound = 7.300
+pairs = [
+  "inst_dut/s_a_lmcdc_src[0] -> inst_dut/inst_ab/s_data_lmcdc_s1[0]",
+  "inst_dut/s_a_lmcdc_src[1] -> inst_dut/inst_ab/s_data_lmcdc_s1[1]",
+]
+
+[[cases]]
+name = "cdc_reset_fanout"
+entity = "lm_synth_cdc_reset_fanout"
+category = "cdc"
+description = "lm_util_cdc_reset whose output is the asynchronous reset of 64 registers, with GSR inference off (Map infer GSR off, LSE force GSR No, Synplify force GSR False). Map uses no GSR: the synchronized reset stays an ordinary net, and TRACE times the recovery path from the last _lmcdc_rst stage to each of the 64 registers, in setup and hold."
+tags = ["cdc", "reset", "diamond", "cdc-reset"]
+diamond_strategy = { map_infer_gsr = false, lse_force_gsr = "No", syn_force_gsr = "False" }
+tools = ["diamond"]
+extra_files = ["tools/synth/fixtures/lm_synth_cdc_reset_fanout.vhd"]
+ports = [
+  "clk_i : in std_logic",
+  "arst_n_i : in std_logic",
+  "din_i : in std_logic",
+  "q_o : out std_logic",
+]
+clocks = { clk_i = 10.0 }
+lpf_lines = ["BLOCK RESETPATHS;", "BLOCK ASYNCPATHS;"]
+timing_untimed = [{ label = "pad_to_rst", from = "arst_n_i", to = "*_lmcdc_rst*", because = "asyncpaths" }]
+timing_timed = [
+  { label = "rst_stages", from = "*_lmcdc_rst*", to = "*_lmcdc_rst*" },
+  { label = "recovery", from = "*_lmcdc_rst*", to = "*s_q*" },
+]
+
+[[cases]]
+name = "cdc_reset_fanout_gsr_default"
+entity = "lm_synth_cdc_reset_fanout"
+category = "cdc"
+description = "Observation: cdc_reset_fanout with Diamond's default GSR settings. Map moves the synchronized reset s_rst_n (rst_n_o of the synchronizer, 64 loads) onto the global set/reset network: the map report names it as the GSR control signal (Synplify with its hierarchical name), and TRACE no longer times any recovery path from the last _lmcdc_rst stage to the s_q registers. The two checks that fail are the hazard this case records; the paths between the stages stay timed."
+tags = ["cdc", "reset", "diamond", "cdc-reset"]
+tools = ["diamond"]
+extra_files = ["tools/synth/fixtures/lm_synth_cdc_reset_fanout.vhd"]
+ports = [
+  "clk_i : in std_logic",
+  "arst_n_i : in std_logic",
+  "din_i : in std_logic",
+  "q_o : out std_logic",
+]
+clocks = { clk_i = 10.0 }
+lpf_lines = ["BLOCK RESETPATHS;", "BLOCK ASYNCPATHS;"]
+timing_untimed = [{ label = "pad_to_rst", from = "arst_n_i", to = "*_lmcdc_rst*", because = "asyncpaths" }]
+timing_timed = [
+  { label = "rst_stages", from = "*_lmcdc_rst*", to = "*_lmcdc_rst*" },
+  { label = "recovery", from = "*_lmcdc_rst*", to = "*s_q*" },
+]
+
+[cases.expect_failed_checks.diamond_synplify]
+"gsr:not_used" = 'gsrs=1 inferred=inst_dut/inst_sync/s_rst_n'
+"timing:timed:recovery" = 'timed_paths=0'
+
+[cases.expect_failed_checks.diamond_lse]
+"gsr:not_used" = 'gsrs=1 inferred=s_rst_n'
+"timing:timed:recovery" = 'timed_paths=0'
+
+# ---------------------------------------------------------------------------
 # Negative cases: each declares the complete set of checks expected to fail
 # (expect_failed_checks), each with a regex that its whole detail must
 # match: exact counts, rows and statuses. A case passes only when exactly
@@ -709,10 +1095,109 @@ constraints = ["tools/synth/fixtures/lm_synth_cdc_fixture.vhd"]
 # ---------------------------------------------------------------------------
 
 [[cases]]
+name = "neg_cdc_clocks_unresolved"
+entity = "lm_synth_cdc_clocks"
+category = "negative"
+description = "cdc_clocks without the generated clock clk_c: no clock reaches the registers clocked by the divider (the source register of inst_cb and the first stages of inst_mc and inst_pad). The Vivado file stops with an explicit error that names them and applies nothing: constraint:lm_util_cdc:file:applied fails with that error and the log is empty. Only the two clock-group rows of clock_lines are listed."
+tags = ["negative"]
+tools = ["vivado"]
+extra_files = ["tools/synth/fixtures/lm_synth_cdc_clocks.vhd"]
+ports = [
+  "clk_a_i : in std_logic",
+  "clk_b_i : in std_logic",
+  "sel_i : in std_logic",
+  "data_a_i : in std_logic_vector(3 downto 0)",
+  "data_m_i : in std_logic_vector(1 downto 0)",
+  "bit_c_i : in std_logic",
+  "bit_b_i : in std_logic",
+  "bit_i : in std_logic",
+  "am_o : out std_logic_vector(3 downto 0)",
+  "mc_o : out std_logic_vector(1 downto 0)",
+  "cb_o : out std_logic",
+  "bb_o : out std_logic",
+  "pad_o : out std_logic",
+]
+clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
+chains = [{ label = "data", signals = ["s_data_lmcdc_s1", "s_data_lmcdc_sn"], registers = 18 }]
+constraint_files = true
+constraint_roles = ["s1"]
+
+[cases.clock_lines]
+vivado = [
+  "create_generated_clock -name clk_m_a -source [get_ports clk_a_i] -divide_by 1 [get_pins -leaf -of_objects [get_nets -hier -filter {NAME =~ */s_clk_m}] -filter {DIRECTION == OUT}]",
+  "create_generated_clock -name clk_m_b -source [get_ports clk_b_i] -master_clock [get_clocks clk_clk_b_i] -divide_by 1 -add [get_pins -leaf -of_objects [get_nets -hier -filter {NAME =~ */s_clk_m}] -filter {DIRECTION == OUT}]",
+  "set_clock_groups -physically_exclusive -group [get_clocks clk_m_a] -group [get_clocks clk_m_b]",
+]
+
+[cases.clock_line_exceptions]
+vivado = 2
+
+[cases.constraint_log]
+vivado = []
+
+[cases.expect_failed_checks.vivado]
+"constraint:lm_util_cdc:file:applied" = 'lmcdc: inst_dut/s_c_lmcdc_src_reg, launching into inst_dut/inst_cb/gen_sync\.s_data_lmcdc_s1: no clock reaches the register; inst_dut/inst_mc/gen_sync\.s_data_lmcdc_s1: no clock reaches the register; inst_dut/inst_pad/gen_sync\.s_data_lmcdc_s1: no clock reaches the register'
+"constraint:lm_util_cdc:file:log" = 'entries='
+
+[[cases]]
+name = "neg_cdc_clocks_unresolved_quartus"
+entity = "lm_synth_cdc_clocks"
+category = "negative"
+description = "neg_cdc_clocks_unresolved on Quartus. The project reads the procedural file as an SDC file, so its explicit error stops the Fitter (Error 332000 names the three registers no clock reaches; Error 11802 is how the Fitter stops on an SDC error) and quartus_sh exits with status 3. The other lines are the summary and resource lines of the failed Fitter and shell, and the critical warning about unassigned pins that every case without a pin assignment reports."
+tags = ["negative"]
+tools = ["quartus"]
+extra_files = ["tools/synth/fixtures/lm_synth_cdc_clocks.vhd"]
+ports = [
+  "clk_a_i : in std_logic",
+  "clk_b_i : in std_logic",
+  "sel_i : in std_logic",
+  "data_a_i : in std_logic_vector(3 downto 0)",
+  "data_m_i : in std_logic_vector(1 downto 0)",
+  "bit_c_i : in std_logic",
+  "bit_b_i : in std_logic",
+  "bit_i : in std_logic",
+  "am_o : out std_logic_vector(3 downto 0)",
+  "mc_o : out std_logic_vector(1 downto 0)",
+  "cb_o : out std_logic",
+  "bb_o : out std_logic",
+  "pad_o : out std_logic",
+]
+clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
+chains = [{ label = "data", signals = ["s_data_lmcdc_s1", "s_data_lmcdc_sn"], registers = 18 }]
+constraint_files = true
+constraint_roles = ["s1"]
+
+expect_tool_status = 3
+expect_tool_errors = [
+  'Critical Warning \(169085\): No exact pin location assignment\(s\) for 21 pins of 21 total pins\..*',
+  'Error \(332000\): lmcdc: lm_synth_cdc_clocks:inst_dut\|s_c_lmcdc_src, launching into lm_synth_cdc_clocks:inst_dut\|lm_util_cdc_bits:inst_cb\|s_data_lmcdc_s1: no clock reaches the register; lm_synth_cdc_clocks:inst_dut\|lm_util_cdc_bits:inst_mc\|s_data_lmcdc_s1: no clock reaches the register; lm_synth_cdc_clocks:inst_dut\|lm_util_cdc_bits:inst_pad\|s_data_lmcdc_s1: no clock reaches the register',
+  'Critical Warning \(332008\): Read_sdc failed due to errors in the SDC file',
+  "Error \\(11802\\): Can't fit design in device\\..*",
+  'Error: Quartus Prime Fitter was unsuccessful\. 2 errors, \d+ warnings',
+  'Error: Peak virtual memory: \d+ megabytes',
+  'Error: Processing ended: .*',
+  'Error: Elapsed time: [0-9:]+',
+  'Error: Total CPU time \(on all processors\): [0-9:]+',
+  'Error \(23031\): Evaluation of Tcl script \S+/run_quartus\.tcl unsuccessful',
+  'Error: Quartus Prime Shell was unsuccessful\. \d+ errors, \d+ warnings',
+  'ERROR: Error\(s\) found while running an executable\. See report file\(s\) for error message\(s\)\. Message log indicates which executable was run last\.',
+]
+
+[cases.clock_lines]
+quartus = [
+  "create_generated_clock -name clk_m_a -source [get_ports {clk_a_i}] [get_pins {*|s_clk_m|combout}]",
+  "create_generated_clock -name clk_m_b -source [get_ports {clk_b_i}] -add [get_pins {*|s_clk_m|combout}]",
+  "set_clock_groups -physically_exclusive -group [get_clocks {clk_m_a}] -group [get_clocks {clk_m_b}]",
+]
+
+[cases.constraint_log]
+quartus = []
+
+[[cases]]
 name = "neg_chain_no_attr"
 entity = "lm_synth_neg_chain"
 category = "negative"
-description = "Eight-register chain without synchronizer attributes. Vivado packs stages 1 to 6 into one SRL16E (three registers keep the chain name, none has ASYNC_REG); Quartus identifies all eight registers as a synchronizer, but not as user specified; Synplify for Lattice packs the first stage into the input register of ccd_din_i, which leaves seven slice registers."
+description = "Eight-register chain without synchronizer attributes. Vivado packs stages 1 to 6 into one SRL16E (three registers keep the chain name, none has ASYNC_REG); Quartus identifies all eight registers as a synchronizer, but not as user specified; Synplify for Lattice packs the first stage into the input register of ccd_din_i, which leaves seven slice registers and fails the I/O register check."
 tags = ["negative"]
 extra_files = ["tools/synth/negative/lm_synth_neg_chain.vhd"]
 generics = { g_meta_levels = 8 }
@@ -741,12 +1226,13 @@ tools = ["vivado", "quartus", "diamond_synplify"]
 [cases.expect_failed_checks.diamond_synplify]
 "chain:din_meta:count" = 'expected=8 found=7'
 "chain:din_meta:cell_type" = 'not_slice_ff=ccd_din_i_MGIOL/inst_dut_s_din_metaio\[0\]\(IFS1P3DX,io_logic\)'
+"chains:no_io_register" = 'registers=7 io=ccd_din_i_MGIOL/inst_dut_s_din_metaio\[0\]\(IFS1P3DX\)'
 
 [[cases]]
 name = "neg_chain_renamed"
 entity = "lm_synth_neg_renamed"
 category = "negative"
-description = "Attributed chain whose signal name differs from the checked one. No register matches the checked name, so every chain check finds nothing; the constraint example of lm_util_ccd_resync matches no register: Vivado rejects set_false_path for an empty -to and lists no exception, Quartus ignores it and lists no exception."
+description = "Attributed chain whose signal name differs from the checked one. No register matches the checked name, so every chain check finds nothing; the constraint example of lm_util_ccd_resync matches no register: Vivado rejects set_false_path for an empty -to and lists no exception, Quartus ignores it and lists no exception. The I/O register checks of every tool fail because they find no chain register to check."
 tags = ["negative"]
 extra_files = ["tools/synth/negative/lm_synth_neg_renamed.vhd"]
 generics = { g_meta_levels = 2 }
@@ -767,6 +1253,7 @@ constraint_tools = ["vivado", "quartus"]
 "constraint:lm_util_ccd_resync:1:objects" = 'empty=get_cells -hier -filter \{NAME =~ \*/s_din_meta_reg\[0\]\}'
 "constraint:lm_util_ccd_resync:1:applied" = '''ERROR: \[Vivado 12-4739\] set_false_path:No valid object\(s\) found for '-to \[get_cells -hier -filter \{NAME =~ \*/s_din_meta_reg\[0\]\}\]'\.'''
 "constraints:listed" = 'expected=1 listed=0 rows='
+"chains:no_io_register" = 'placed=0 io='
 
 [cases.expect_failed_checks.quartus]
 "chain:din_meta:count" = 'expected=2 found=0'
@@ -776,18 +1263,22 @@ constraint_tools = ["vivado", "quartus"]
 "constraints:valid" = 'invalid='
 "constraints:not_overridden" = 'overridden=0 rows='
 "constraints:not_ignored" = 'ignored=set_false_path -to \[get_registers \{\*s_din_meta\[0\]\}\]'
+"chains:no_io_register" = 'registers=0 io_registers=0 pins='
 
 [cases.expect_failed_checks.diamond_synplify]
 "chain:din_meta:count" = 'expected=2 found=0'
 "chain:din_meta:cell_type" = 'not_slice_ff='
+"chains:no_io_register" = 'registers=0 io='
 
 [cases.expect_failed_checks.diamond_lse]
 "chain:din_meta:count" = 'expected=2 found=0'
 "chain:din_meta:cell_type" = 'not_slice_ff='
+"chains:no_io_register" = 'registers=0 io='
 
 [cases.expect_failed_checks.libero]
 "chain:din_meta:count" = 'expected=2 found=0'
 "chain:din_meta:cell_type" = 'not_sle='
+"chains:no_io_register" = 'registers=0 io_registers=0'
 
 [[cases]]
 name = "neg_shift_register"
@@ -879,7 +1370,7 @@ chains = [{ label = "din_meta", signals = ["s_din_meta"], registers = 2 }]
 constraints = ["src/lm_util_ccd_resync.vhd"]
 # unit to be deprecated: Vivado and Quartus examples only
 constraint_tools = ["vivado", "quartus"]
-test_corrupt = { report = "netlist", invalidates = ["chain:din_meta:count", "chain:din_meta:cell_type", "chain:din_meta:async_reg", "no_shift_register", "constraint:lm_util_ccd_resync:1:objects", "constraint:lm_util_ccd_resync:1:applied", "constraints:listed", "constraints:not_ignored", "constraints:not_overridden"] }
+test_corrupt = { report = "netlist", invalidates = ["chain:din_meta:count", "chain:din_meta:cell_type", "chain:din_meta:async_reg", "no_shift_register", "chains:no_io_register", "constraint:lm_util_ccd_resync:1:objects", "constraint:lm_util_ccd_resync:1:applied", "constraints:listed", "constraints:not_ignored", "constraints:not_overridden"] }
 expect_error = "LM_ERROR: no synthesized design is open"
 
 [[cases]]
@@ -963,7 +1454,7 @@ expect_error = "LM_ERROR: Analysis & Synthesis report panel 'Registers Packed In
 name = "neg_report_statistics_untitled"
 entity = "lm_util_ccd_resync"
 category = "negative"
-description = "Two-stage synchronizer whose metastability report lost the title row of the chain Statistics panel."
+description = "Two-stage synchronizer whose metastability report lost the title row of the chain Statistics panel. The chain checks and the I/O register check, which counts the chain registers of that report, report the error."
 tags = ["negative"]
 tools = ["quartus"]
 generics = { g_meta_levels = 2 }
@@ -974,7 +1465,7 @@ ports = [
 ]
 clocks = { clk_i = 10.0 }
 chains = [{ label = "din_meta", signals = ["s_din_meta"], registers = 2 }]
-test_corrupt = { report = "reports/metastability.rpt", mode = "untitled_panel", panel = "Statistics", invalidates = ["chain:din_meta:count", "chain:din_meta:synchronizer"] }
+test_corrupt = { report = "reports/metastability.rpt", mode = "untitled_panel", panel = "Statistics", invalidates = ["chain:din_meta:count", "chain:din_meta:synchronizer", "chains:no_io_register"] }
 expect_error = "LM_ERROR: metastability report chain 1 has no 'Statistics' panel"
 
 [[cases]]
@@ -1129,7 +1620,7 @@ lpf_lines = ["MAXDELAY FROM CELL \"*_lmcdc_src*\" TO CELL \"*_lmcdc_s1*\" 7.3000
 # first one with 0 items scored
 
 [cases.expect_failed_checks.diamond]
-"constraint:lm_synth_cdc_fixture:1:scored" = 'items_scored=0,1'
+"constraint:lm_synth_cdc_fixture:1:scored" = 'items_scored=setup:0,1 hold:0,1'
 
 [[cases]]
 name = "neg_cdc_fixture_libero_pin_colon"
@@ -1268,7 +1759,7 @@ ports = [
 clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
 chains = [{ label = "bit", signals = ["s_bit_lmcdc_s1", "s_bit_lmcdc_sn"], registers = 2 }]
 constraints = ["tools/synth/fixtures/lm_synth_cdc_fixture.vhd"]
-test_corrupt = { report = "reports/netlist_map.vo", mode = "empty", invalidates = ["chain:bit:count", "chain:bit:cell_type"] }
+test_corrupt = { report = "reports/netlist_map.vo", mode = "empty", invalidates = ["chain:bit:count", "chain:bit:cell_type", "chains:no_io_register"] }
 expect_error = "LM_ERROR: ldbanno netlist is empty"
 
 [[cases]]
@@ -1297,7 +1788,7 @@ expect_error = "LM_ERROR: TRACE report is truncated"
 name = "neg_report_libero_netlist_empty"
 entity = "lm_synth_cdc_fixture"
 category = "negative"
-description = "Constraint fixture whose Synplify netlist (Libero) is emptied before the checks."
+description = "Constraint fixture whose Synplify netlist (Libero) is emptied before the checks. The chain checks and the I/O register check, which counts the chain registers of the netlist, report the error."
 tags = ["negative"]
 tools = ["libero"]
 extra_files = ["tools/synth/fixtures/lm_synth_cdc_fixture.vhd"]
@@ -1312,7 +1803,7 @@ ports = [
 clocks = { clk_a_i = 10.0, clk_b_i = 7.3 }
 chains = [{ label = "bit", signals = ["s_bit_lmcdc_s1", "s_bit_lmcdc_sn"], registers = 2 }]
 constraints = ["tools/synth/fixtures/lm_synth_cdc_fixture.vhd"]
-test_corrupt = { report = "project/synthesis/lm_synth_top.vm", mode = "empty", invalidates = ["chain:bit:count", "chain:bit:cell_type"] }
+test_corrupt = { report = "project/synthesis/lm_synth_top.vm", mode = "empty", invalidates = ["chain:bit:count", "chain:bit:cell_type", "chains:no_io_register"] }
 expect_error = "LM_ERROR: Synplify netlist is empty"
 
 [[cases]]

@@ -1,0 +1,489 @@
+
+Loading design for application trce from file impl1/lm_synth_top_impl1.ncd.
+Design name: lm_synth_top
+NCD version: 3.3
+Vendor:      LATTICE
+Device:      LFE5U-25F
+Package:     CABGA381
+Performance: 6
+Loading device for application trce from file 'sa5p25.nph' in environment: <diamond>/ispfpga.
+Package Status:                     Final          Version 1.44.
+Performance Hardware Data Status:   Final          Version 55.1.
+Setup and Hold Report
+
+--------------------------------------------------------------------------------
+Lattice TRACE Report - Setup, Version Diamond (64-bit) 3.14.0.75.2
+Sun Dec 20 21:33:23 2026
+
+Copyright (c) 1991-1994 by NeoCAD Inc. All rights reserved.
+Copyright (c) 1995 AT&T Corp.   All rights reserved.
+Copyright (c) 1995-2001 Lucent Technologies Inc.  All rights reserved.
+Copyright (c) 2001 Agere Systems   All rights reserved.
+Copyright (c) 2002-2024 Lattice Semiconductor Corporation,  All rights reserved.
+
+Report Information
+------------------
+Command line:    trce -v 10000 -fullname -sethld -o reports/trace.twr impl1/lm_synth_top_impl1.ncd impl1/lm_synth_top_impl1.prf 
+Design file:     lm_synth_top_impl1.ncd
+Preference file: lm_synth_top_impl1.prf
+Device,speed:    LFE5U-25F,6
+Report level:    verbose report, limited to 10000 items per preference
+--------------------------------------------------------------------------------
+
+BLOCK ASYNCPATHS
+BLOCK RESETPATHS
+--------------------------------------------------------------------------------
+
+
+
+================================================================================
+Preference: FREQUENCY PORT "clk_a_i" 100.000000 MHz ;
+            0 items scored, 0 timing errors detected.
+--------------------------------------------------------------------------------
+
+
+Passed:  The following path meets requirements by 5.000ns
+         The internal maximum frequency of the following component is 200.000 MHz
+
+ Logical Details:  Cell type  Pin name       Component name
+
+   Destination:    PIO        PAD            clk_a_i
+
+   Delay:               5.000ns -- based on Minimum Pulse Width
+
+Report:  200.000MHz is the maximum frequency for this preference.
+
+
+================================================================================
+Preference: FREQUENCY PORT "clk_b_i" 136.986301 MHz ;
+            2 items scored, 0 timing errors detected.
+--------------------------------------------------------------------------------
+
+
+Passed:  The following path meets requirements by 2.300ns
+         The internal maximum frequency of the following component is 200.000 MHz
+
+ Logical Details:  Cell type  Pin name       Component name
+
+   Destination:    PIO        PAD            clk_b_i
+
+   Delay:               5.000ns -- based on Minimum Pulse Width
+
+
+Passed: The following path meets requirements by 5.384ns
+
+ Logical Details:  Cell type  Pin type       Cell/ASIC name  (clock net +/-)
+
+   Source:         FF         Q              inst_dut/s_r_lmcdc_rst_i1  (from clk_b_i_c +)
+   Destination:    FF         Data in        inst_dut/s_r_q_32  (to clk_b_i_c +)
+
+   Delay:               1.116ns  (46.8% logic, 53.2% route), 1 logic levels.
+
+ Constraint Details:
+
+      1.116ns physical path delay inst_dut/SLICE_2 to inst_dut/SLICE_4 meets
+      7.300ns delay constraint less
+      0.000ns skew and
+      0.800ns LSRREC_SET requirement (totaling 6.500ns) by 5.384ns
+
+ Physical Path Details:
+
+      Data path inst_dut/SLICE_2 to inst_dut/SLICE_4:
+
+   Name    Fanout   Delay (ns)          Site               Resource
+REG_DEL     ---     0.522    R45C70C.CLK to     R45C70C.Q1 inst_dut/SLICE_2 (from clk_b_i_c)
+ROUTE         1     0.594     R45C70C.Q1 to    R44C70D.LSR inst_dut/s_r_lmcdc_rst_1 (to clk_b_i_c)
+                  --------
+                    1.116   (46.8% logic, 53.2% route), 1 logic levels.
+
+ Clock Skew Details: 
+
+      Source Clock Path clk_b_i to inst_dut/SLICE_2:
+
+   Name    Fanout   Delay (ns)          Site               Resource
+ROUTE         4     2.391      B11.PADDI to    R45C70C.CLK clk_b_i_c
+                  --------
+                    2.391   (0.0% logic, 100.0% route), 0 logic levels.
+
+      Destination Clock Path clk_b_i to inst_dut/SLICE_4:
+
+   Name    Fanout   Delay (ns)          Site               Resource
+ROUTE         4     2.391      B11.PADDI to    R44C70D.CLK clk_b_i_c
+                  --------
+                    2.391   (0.0% logic, 100.0% route), 0 logic levels.
+
+
+Passed: The following path meets requirements by 5.566ns
+
+ Logical Details:  Cell type  Pin type       Cell/ASIC name  (clock net +/-)
+
+   Source:         FF         Q              inst_dut/s_p_lmcdc_rst_i1  (from clk_b_i_c +)
+   Destination:    FF         Data in        inst_dut/s_p_q_31  (to clk_b_i_c +)
+
+   Delay:               0.934ns  (55.9% logic, 44.1% route), 1 logic levels.
+
+ Constraint Details:
+
+      0.934ns physical path delay SLICE_1 to inst_dut/SLICE_3 meets
+      7.300ns delay constraint less
+      0.000ns skew and
+      0.800ns LSRREC_SET requirement (totaling 6.500ns) by 5.566ns
+
+ Physical Path Details:
+
+      Data path SLICE_1 to inst_dut/SLICE_3:
+
+   Name    Fanout   Delay (ns)          Site               Resource
+REG_DEL     ---     0.522    R44C69C.CLK to     R44C69C.Q1 SLICE_1 (from clk_b_i_c)
+ROUTE         1     0.412     R44C69C.Q1 to    R44C70A.LSR inst_dut/s_p_lmcdc_rst_1 (to clk_b_i_c)
+                  --------
+                    0.934   (55.9% logic, 44.1% route), 1 logic levels.
+
+ Clock Skew Details: 
+
+      Source Clock Path clk_b_i to SLICE_1:
+
+   Name    Fanout   Delay (ns)          Site               Resource
+ROUTE         4     2.391      B11.PADDI to    R44C69C.CLK clk_b_i_c
+                  --------
+                    2.391   (0.0% logic, 100.0% route), 0 logic levels.
+
+      Destination Clock Path clk_b_i to inst_dut/SLICE_3:
+
+   Name    Fanout   Delay (ns)          Site               Resource
+ROUTE         4     2.391      B11.PADDI to    R44C70A.CLK clk_b_i_c
+                  --------
+                    2.391   (0.0% logic, 100.0% route), 0 logic levels.
+
+Report:  200.000MHz is the maximum frequency for this preference.
+
+
+================================================================================
+Preference: BLOCK PATH TO CELL "*_lmcdc_rst*" ;
+            3 items scored.
+--------------------------------------------------------------------------------
+
+
+Blocked: 
+
+ Logical Details:  Cell type  Pin type       Cell/ASIC name  (clock net +/-)
+
+   Source:         FF         Q              inst_dut/s_a_q_28  (from clk_a_i_c +)
+   Destination:    FF         Data in        inst_dut/s_r_lmcdc_rst_i1  (to clk_b_i_c +)
+                   FF                        inst_dut/s_r_lmcdc_rst_i0
+
+   Delay:               1.119ns  (46.9% logic, 53.1% route), 1 logic levels.
+
+   Name    Fanout   Delay (ns)          Site               Resource
+REG_DEL     ---     0.525    R46C70B.CLK to     R46C70B.Q0 inst_dut/SLICE_0 (from clk_a_i_c)
+ROUTE         1     0.594     R46C70B.Q0 to    R45C70C.LSR inst_dut/s_a_q (to clk_b_i_c)
+                  --------
+                    1.119   (46.9% logic, 53.1% route), 1 logic levels.
+
+
+Blocked: 
+
+ Logical Details:  Cell type  Pin type       Cell/ASIC name  (clock net +/-)
+
+   Source:         FF         Q              inst_dut/s_p_lmcdc_rst_i0  (from clk_b_i_c +)
+   Destination:    FF         Data in        inst_dut/s_p_lmcdc_rst_i1  (to clk_b_i_c +)
+
+   Delay:               0.908ns  (57.8% logic, 42.2% route), 1 logic levels.
+
+   Name    Fanout   Delay (ns)          Site               Resource
+REG_DEL     ---     0.525    R44C69C.CLK to     R44C69C.Q0 SLICE_1 (from clk_b_i_c)
+ROUTE         1     0.383     R44C69C.Q0 to     R44C69C.M1 inst_dut/s_p_lmcdc_rst_0 (to clk_b_i_c)
+                  --------
+                    0.908   (57.8% logic, 42.2% route), 1 logic levels.
+
+
+Blocked: 
+
+ Logical Details:  Cell type  Pin type       Cell/ASIC name  (clock net +/-)
+
+   Source:         FF         Q              inst_dut/s_r_lmcdc_rst_i0  (from clk_b_i_c +)
+   Destination:    FF         Data in        inst_dut/s_r_lmcdc_rst_i1  (to clk_b_i_c +)
+
+   Delay:               0.908ns  (57.8% logic, 42.2% route), 1 logic levels.
+
+   Name    Fanout   Delay (ns)          Site               Resource
+REG_DEL     ---     0.525    R45C70C.CLK to     R45C70C.Q0 inst_dut/SLICE_2 (from clk_b_i_c)
+ROUTE         1     0.383     R45C70C.Q0 to     R45C70C.M1 inst_dut/s_r_lmcdc_rst_0 (to clk_b_i_c)
+                  --------
+                    0.908   (57.8% logic, 42.2% route), 1 logic levels.
+
+Report Summary
+--------------
+----------------------------------------------------------------------------
+Preference                              |   Constraint|       Actual|Levels
+----------------------------------------------------------------------------
+                                        |             |             |
+FREQUENCY PORT "clk_a_i" 100.000000 MHz |             |             |
+;                                       |  100.000 MHz|  200.000 MHz|   0  
+                                        |             |             |
+FREQUENCY PORT "clk_b_i" 136.986301 MHz |             |             |
+;                                       |  136.986 MHz|  200.000 MHz|   0  
+                                        |             |             |
+----------------------------------------------------------------------------
+
+
+All preferences were met.
+
+
+Clock Domains Analysis
+------------------------
+
+Found 2 clocks:
+
+Clock Domain: clk_b_i_c   Source: clk_b_i.PAD   Loads: 4
+   Covered under: FREQUENCY PORT "clk_b_i" 136.986301 MHz ;
+   Blocked under: BLOCK PATH TO CELL "*_lmcdc_rst*" ;
+
+   Data transfers from:
+   Clock Domain: clk_a_i_c   Source: clk_a_i.PAD
+      Blocked under: BLOCK PATH TO CELL "*_lmcdc_rst*" ;
+
+Clock Domain: clk_a_i_c   Source: clk_a_i.PAD   Loads: 1
+   No transfer within this clock domain is found
+
+
+Timing summary (Setup):
+---------------
+
+Timing errors: 0  Score: 0
+Cumulative negative slack: 0
+
+Constraints cover 5 paths, 2 nets, and 12 connections (66.67% coverage)
+
+--------------------------------------------------------------------------------
+Lattice TRACE Report - Hold, Version Diamond (64-bit) 3.14.0.75.2
+Sun Dec 20 21:33:23 2026
+
+Copyright (c) 1991-1994 by NeoCAD Inc. All rights reserved.
+Copyright (c) 1995 AT&T Corp.   All rights reserved.
+Copyright (c) 1995-2001 Lucent Technologies Inc.  All rights reserved.
+Copyright (c) 2001 Agere Systems   All rights reserved.
+Copyright (c) 2002-2024 Lattice Semiconductor Corporation,  All rights reserved.
+
+Report Information
+------------------
+Command line:    trce -v 10000 -fullname -sethld -o reports/trace.twr impl1/lm_synth_top_impl1.ncd impl1/lm_synth_top_impl1.prf 
+Design file:     lm_synth_top_impl1.ncd
+Preference file: lm_synth_top_impl1.prf
+Device,speed:    LFE5U-25F,M
+Report level:    verbose report, limited to 10000 items per preference
+--------------------------------------------------------------------------------
+
+BLOCK ASYNCPATHS
+BLOCK RESETPATHS
+--------------------------------------------------------------------------------
+
+
+
+================================================================================
+Preference: FREQUENCY PORT "clk_a_i" 100.000000 MHz ;
+            0 items scored, 0 timing errors detected.
+--------------------------------------------------------------------------------
+
+
+================================================================================
+Preference: FREQUENCY PORT "clk_b_i" 136.986301 MHz ;
+            2 items scored, 0 timing errors detected.
+--------------------------------------------------------------------------------
+
+
+Passed: The following path meets requirements by 0.544ns
+
+ Logical Details:  Cell type  Pin type       Cell/ASIC name  (clock net +/-)
+
+   Source:         FF         Q              inst_dut/s_p_lmcdc_rst_i1  (from clk_b_i_c +)
+   Destination:    FF         Data in        inst_dut/s_p_q_31  (to clk_b_i_c +)
+
+   Delay:               0.303ns  (53.8% logic, 46.2% route), 1 logic levels.
+
+ Constraint Details:
+
+      0.303ns physical path delay SLICE_1 to inst_dut/SLICE_3 meets
+     -0.241ns LSRREC_HLD and
+      0.000ns delay constraint less
+      0.000ns skew requirement (totaling -0.241ns) by 0.544ns
+
+ Physical Path Details:
+
+      Data path SLICE_1 to inst_dut/SLICE_3:
+
+   Name    Fanout   Delay (ns)          Site               Resource
+REG_DEL     ---     0.163    R44C69C.CLK to     R44C69C.Q1 SLICE_1 (from clk_b_i_c)
+ROUTE         1     0.140     R44C69C.Q1 to    R44C70A.LSR inst_dut/s_p_lmcdc_rst_1 (to clk_b_i_c)
+                  --------
+                    0.303   (53.8% logic, 46.2% route), 1 logic levels.
+
+ Clock Skew Details: 
+
+      Source Clock Path clk_b_i to SLICE_1:
+
+   Name    Fanout   Delay (ns)          Site               Resource
+ROUTE         4     0.736      B11.PADDI to    R44C69C.CLK clk_b_i_c
+                  --------
+                    0.736   (0.0% logic, 100.0% route), 0 logic levels.
+
+      Destination Clock Path clk_b_i to inst_dut/SLICE_3:
+
+   Name    Fanout   Delay (ns)          Site               Resource
+ROUTE         4     0.736      B11.PADDI to    R44C70A.CLK clk_b_i_c
+                  --------
+                    0.736   (0.0% logic, 100.0% route), 0 logic levels.
+
+
+Passed: The following path meets requirements by 0.612ns
+
+ Logical Details:  Cell type  Pin type       Cell/ASIC name  (clock net +/-)
+
+   Source:         FF         Q              inst_dut/s_r_lmcdc_rst_i1  (from clk_b_i_c +)
+   Destination:    FF         Data in        inst_dut/s_r_q_32  (to clk_b_i_c +)
+
+   Delay:               0.371ns  (43.9% logic, 56.1% route), 1 logic levels.
+
+ Constraint Details:
+
+      0.371ns physical path delay inst_dut/SLICE_2 to inst_dut/SLICE_4 meets
+     -0.241ns LSRREC_HLD and
+      0.000ns delay constraint less
+      0.000ns skew requirement (totaling -0.241ns) by 0.612ns
+
+ Physical Path Details:
+
+      Data path inst_dut/SLICE_2 to inst_dut/SLICE_4:
+
+   Name    Fanout   Delay (ns)          Site               Resource
+REG_DEL     ---     0.163    R45C70C.CLK to     R45C70C.Q1 inst_dut/SLICE_2 (from clk_b_i_c)
+ROUTE         1     0.208     R45C70C.Q1 to    R44C70D.LSR inst_dut/s_r_lmcdc_rst_1 (to clk_b_i_c)
+                  --------
+                    0.371   (43.9% logic, 56.1% route), 1 logic levels.
+
+ Clock Skew Details: 
+
+      Source Clock Path clk_b_i to inst_dut/SLICE_2:
+
+   Name    Fanout   Delay (ns)          Site               Resource
+ROUTE         4     0.736      B11.PADDI to    R45C70C.CLK clk_b_i_c
+                  --------
+                    0.736   (0.0% logic, 100.0% route), 0 logic levels.
+
+      Destination Clock Path clk_b_i to inst_dut/SLICE_4:
+
+   Name    Fanout   Delay (ns)          Site               Resource
+ROUTE         4     0.736      B11.PADDI to    R44C70D.CLK clk_b_i_c
+                  --------
+                    0.736   (0.0% logic, 100.0% route), 0 logic levels.
+
+
+================================================================================
+Preference: BLOCK PATH TO CELL "*_lmcdc_rst*" ;
+            3 items scored.
+--------------------------------------------------------------------------------
+
+
+Blocked: 
+
+ Logical Details:  Cell type  Pin type       Cell/ASIC name  (clock net +/-)
+
+   Source:         FF         Q              inst_dut/s_p_lmcdc_rst_i0  (from clk_b_i_c +)
+   Destination:    FF         Data in        inst_dut/s_p_lmcdc_rst_i1  (to clk_b_i_c +)
+
+   Delay:               0.293ns  (56.0% logic, 44.0% route), 1 logic levels.
+
+   Name    Fanout   Delay (ns)          Site               Resource
+REG_DEL     ---     0.194    R44C69C.CLK to     R44C69C.Q0 SLICE_1 (from clk_b_i_c)
+ROUTE         1     0.155     R44C69C.Q0 to     R44C69C.M1 inst_dut/s_p_lmcdc_rst_0 (to clk_b_i_c)
+                  --------
+                    0.349   (55.6% logic, 44.4% route), 1 logic levels.
+
+
+Blocked: 
+
+ Logical Details:  Cell type  Pin type       Cell/ASIC name  (clock net +/-)
+
+   Source:         FF         Q              inst_dut/s_r_lmcdc_rst_i0  (from clk_b_i_c +)
+   Destination:    FF         Data in        inst_dut/s_r_lmcdc_rst_i1  (to clk_b_i_c +)
+
+   Delay:               0.293ns  (56.0% logic, 44.0% route), 1 logic levels.
+
+   Name    Fanout   Delay (ns)          Site               Resource
+REG_DEL     ---     0.194    R45C70C.CLK to     R45C70C.Q0 inst_dut/SLICE_2 (from clk_b_i_c)
+ROUTE         1     0.155     R45C70C.Q0 to     R45C70C.M1 inst_dut/s_r_lmcdc_rst_0 (to clk_b_i_c)
+                  --------
+                    0.349   (55.6% logic, 44.4% route), 1 logic levels.
+
+
+Blocked: 
+
+ Logical Details:  Cell type  Pin type       Cell/ASIC name  (clock net +/-)
+
+   Source:         FF         Q              inst_dut/s_a_q_28  (from clk_a_i_c +)
+   Destination:    FF         Data in        inst_dut/s_r_lmcdc_rst_i1  (to clk_b_i_c +)
+                   FF                        inst_dut/s_r_lmcdc_rst_i0
+
+   Delay:               0.372ns  (44.1% logic, 55.9% route), 1 logic levels.
+
+   Name    Fanout   Delay (ns)          Site               Resource
+REG_DEL     ---     0.194    R46C70B.CLK to     R46C70B.Q0 inst_dut/SLICE_0 (from clk_a_i_c)
+ROUTE         1     0.249     R46C70B.Q0 to    R45C70C.LSR inst_dut/s_a_q (to clk_b_i_c)
+                  --------
+                    0.443   (43.8% logic, 56.2% route), 1 logic levels.
+
+Report Summary
+--------------
+----------------------------------------------------------------------------
+Preference(MIN Delays)                  |   Constraint|       Actual|Levels
+----------------------------------------------------------------------------
+                                        |             |             |
+FREQUENCY PORT "clk_a_i" 100.000000 MHz |             |             |
+;                                       |            -|            -|   0  
+                                        |             |             |
+FREQUENCY PORT "clk_b_i" 136.986301 MHz |             |             |
+;                                       |            -|            -|   1  
+                                        |             |             |
+----------------------------------------------------------------------------
+
+
+All preferences were met.
+
+
+Clock Domains Analysis
+------------------------
+
+Found 2 clocks:
+
+Clock Domain: clk_b_i_c   Source: clk_b_i.PAD   Loads: 4
+   Blocked under: BLOCK PATH TO CELL "*_lmcdc_rst*" ;
+   Covered under: FREQUENCY PORT "clk_b_i" 136.986301 MHz ;
+
+   Data transfers from:
+   Clock Domain: clk_a_i_c   Source: clk_a_i.PAD
+      Blocked under: BLOCK PATH TO CELL "*_lmcdc_rst*" ;
+
+Clock Domain: clk_a_i_c   Source: clk_a_i.PAD   Loads: 1
+   No transfer within this clock domain is found
+
+
+Timing summary (Hold):
+---------------
+
+Timing errors: 0  Score: 0
+Cumulative negative slack: 0
+
+Constraints cover 5 paths, 2 nets, and 12 connections (66.67% coverage)
+
+
+
+Timing summary (Setup and Hold):
+---------------
+
+Timing errors: 0 (setup), 0 (hold)
+Score: 0 (setup), 0 (hold)
+Cumulative negative slack: 0 (0+0)
+--------------------------------------------------------------------------------
+
+--------------------------------------------------------------------------------
+

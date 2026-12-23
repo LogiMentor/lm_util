@@ -2,6 +2,42 @@
 
 ## v0.2.1 - unreleased
 
+### Added
+
+- `lm_util_cdc_bits`: per-bit multi-flop synchronizer (`g_width`,
+  `g_stages`), for levels and quasi-static bits.
+- `lm_util_cdc_reset`: reset synchronizer with asynchronous assertion and
+  synchronous release (`g_stages`, `g_arst_lvl`; output `rst_n_o`).
+- Both units are self-contained (no dependency on other lm_util units),
+  have no generic defaults and accept `g_stages` from 2 to 8; the data
+  synchronizer stages (`_lmcdc_s1`, `_lmcdc_sn`) have no reset. Their registers carry the reserved
+  name tokens `_lmcdc_s1`, `_lmcdc_sn` and `_lmcdc_rst` and one attribute
+  block for every supported synthesis tool, including `syn_useioff = false`
+  so that no stage is packed into an I/O register.
+- LogiMentor CDC constraint files under `constraints/` for Vivado (Tcl),
+  Quartus (SDC), Libero (SDC template) and Diamond (LPF template). They
+  select registers by the name tokens only, so they keep working after a
+  unit is copied and renamed, bound every crossing to min(T) of its clocks
+  instead of cutting it, bound the skew of multi-bit launch registers, and
+  cut only the asynchronous clear pins of the reset synchronizer stages.
+  The Vivado and Quartus files tell input pins from launch registers, take
+  every clock of a register into account (generated and multiplexed
+  clocks; the smallest period wins) and stop with an `lmcdc:` error that
+  names the registers when no clock reaches one; Quartus also bounds the
+  crossing nets with `set_net_delay -max`. The Libero template starts at
+  the clock pins of the launch registers, so a clock without a crossing
+  and a first stage driven by an input pin get no requirement. Diamond has
+  no active reset preference: `BLOCK ASYNCPATHS` in the project LPF is
+  required, a commented recipe covers related clocks, and GSR inference
+  must be off with `lm_util_cdc_reset`. See `constraints/README.md`.
+- Coding standard: clock-domain crossing rules R150 to R156 (name tokens,
+  copy and rename, attribute set per role, constraint rules with the
+  single reset exception, launch registers, stable token contract, one
+  constraint file per vendor per design).
+- `sim/tb/tb_lm_cdc_pkg.vhd`: seeded random clocks (period, phase,
+  jitter) for CDC testbenches; `sim/scripts/run.py --seed` sets the base
+  seed.
+
 ### Changed
 
 - The RTL in `src/` is valid both in VHDL-93 and in VHDL-2008 and uses only
@@ -36,7 +72,12 @@
     `set_max_skew` is reported;
   - each target can set up its own tool environment (`env_script`,
     `env_unset`, `env`); every result records the host and the tool
-    versions read from its logs;
+    versions read from its logs; `summary.json` and `summary.md` record the
+    source commit, whether the tree was clean before the first case and
+    after the last one, and whether the campaign may be cited in "Verified
+    on" (only a run from a clean tree, uninterrupted and not a dry run, in
+    which every tracked case of every selected target ran once and
+    passed);
   - warnings that a tool emits for the attributes of another tool can be
     allowed per tool (`[allowed_warnings]` in `cases.toml`);
   - a case declares the complete set of checks expected to fail
@@ -52,11 +93,16 @@
     the ordinary failure status (`expect_tool_status`); a tool terminated
     by a signal fails every case, also when a shell launcher reports it
     as 128 + N, and is never retried;
-    a TRACE report must be complete (both analyses, every preference
-    section with its items scored, the final setup-and-hold summary), and
-    an untimed Diamond path needs positive evidence of its declared reason
+    a TRACE report must be complete and consistent: the setup and the hold
+    analysis are validated on their own (summaries, timing score and
+    cumulative slack, every preference with as many listed paths as it
+    scores) and against each other and the final setup-and-hold summary,
+    so a cut, spliced or edited report is rejected; constraints and
+    positive preference checks must score in both analyses; an untimed
+    Diamond path needs positive evidence of its declared reason
     (`because`: `BLOCK ASYNCPATHS`, unrelated clocks or a `BLOCK`
-    preference); the Quartus project SDC holds the same clocks, groups and
+    preference) in both analyses, and a path timed in either analysis is
+    never untimed; the Quartus project SDC holds the same clocks, groups and
     constraint commands as the constraint check; `[run] lock_dir` must be
     absolute; protected simulator environment names are compared without
     regard to letter case;
@@ -78,7 +124,39 @@
     Libero SoC 2026.1 (PolarFire);
   - new cases: a two-clock constraint fixture with examples for the four
     vendors, and Diamond cases that record how TRACE treats the asynchronous
-    assertion of a reset synchronizer (see `tools/synth/README.md`).
+    assertion of a reset synchronizer (see `tools/synth/README.md`);
+  - cases `cdc_bits`, `cdc_reset`, `cdc_clocks` (generated and
+    multiplexed clocks), `cdc_collision` (a wrapper whose instance labels
+    contain reserved tokens), `cdc_src_groups` (two multi-bit launch
+    groups in different clock domains, one of whose clocks is first
+    resolved while the skew bounds are planned), `cdc_reset_fanout` and
+    `cdc_reset_related_block_from` load the LogiMentor CDC constraint files
+    (`constraint_files`, `constraint_roles`): the Vivado and Quartus files
+    must apply exactly the constraints of the case's `constraint_log`,
+    group by group with the bit counts, and on the fitted Quartus design
+    every `set_net_delay` constraint must carry exactly the declared
+    source and destination register pairs (`quartus_net_delays`) with its
+    bound and no negative slack; the Libero and Diamond
+    templates are filled in as a consumer would, checked like the
+    constraint examples, and must constrain exactly the declared endpoint
+    registers (`constraint_endpoints`) in both analyses of TRACE and
+    SmartTime; the Libero coverage report must list exactly the declared
+    pin-driven stages as unconstrained (`unconstrained_pins`), and
+    SmartTime must show those input pin paths, and no other, without a
+    requirement (N/C) in both analyses (`constraints:input_paths_nc`);
+    `neg_cdc_clocks_unresolved` checks the `lmcdc:` error of both files;
+  - Diamond cases with a reset synchronizer check that Map uses no GSR
+    (`gsr:not_used`); `cdc_reset_fanout_gsr_default` records that with
+    Diamond's defaults Map moves the synchronized reset onto GSR and TRACE
+    no longer times its recovery paths;
+  - every case with synchronizer chains checks that no stage sits in an
+    I/O register (`chains:no_io_register`), and fails when it finds no
+    chain register to check: Vivado after placement, Quartus in the Fitter
+    pin panels, Diamond in the mapped netlist, Libero in the resource
+    table of timing-driven place and route with I/O register combining on.
+    The deprecated `lm_util_ccd_resync`, `lm_util_ccd_sync_bus` and
+    `lm_util_async_reset` fail it with Synplify Pro for Lattice, as
+    recorded in their cases.
 - Simulation (`sim/scripts/run.py`), the elaboration checks
   (`sim/scripts/check_elab_failures.py`) and the VHDL standard check select
   GHDL and the vendor Questa editions by explicit absolute path in
@@ -100,6 +178,9 @@
 - The vendor synthesis dry run generates the scripts of every case for
   every example target, and the unit tests of `tools/tests/` run in the
   safety job.
+- `tools/check_cdc_attrs.py` checks that every `lm_util_cdc_*` unit has
+  the same attribute declaration block, that every `_lmcdc_` signal has a
+  known role, and that each role carries exactly its attribute set.
 - The GHDL jobs write an explicit `[ghdl]` configuration for the installed
   GHDL 6.0.0 (LLVM backend) instead of relying on the `PATH`.
 - New job: `tools/check_vhdl_std.py` analyzes `src/` with GHDL `--std=93`

@@ -36,7 +36,7 @@ GHDL_FLAGS = ["--std=08", "-fsynopsys", "-frelaxed", f"--work={LIBRARY}"]
 @dataclass
 class Case:
     entity: str
-    generics: dict[str, int] = field(default_factory=dict)
+    generics: dict[str, int | str] = field(default_factory=dict)
     # None means the elaboration must succeed (positive control)
     expect: str | None = None
 
@@ -66,6 +66,15 @@ CASES = [
     Case("lm_util_counter", {"g_data_w": 8, "g_wd_timer": -1, "g_dir": 0}, WD_MSG),
     # synchronizer depth guards
     Case("lm_util_ccd_resync", {"g_meta_levels": 2}),
+    Case("lm_util_cdc_bits", {"g_width": 1, "g_stages": 2}),
+    Case("lm_util_cdc_bits", {"g_width": 1024, "g_stages": 8}),
+    Case("lm_util_cdc_bits", {"g_width": 1, "g_stages": 1}, "g_stages must be in range 2 to 8"),
+    Case("lm_util_cdc_bits", {"g_width": 1, "g_stages": 9}, "g_stages must be in range 2 to 8"),
+    Case("lm_util_cdc_bits", {"g_width": 1025, "g_stages": 2}, "g_width must be in range 1 to 1024"),
+    Case("lm_util_cdc_reset", {"g_stages": 2, "g_arst_lvl": "'1'"}),
+    Case("lm_util_cdc_reset", {"g_stages": 8, "g_arst_lvl": "'1'"}),
+    Case("lm_util_cdc_reset", {"g_stages": 1, "g_arst_lvl": "'1'"}, "g_stages must be in range 2 to 8"),
+    Case("lm_util_cdc_reset", {"g_stages": 9, "g_arst_lvl": "'1'"}, "g_stages must be in range 2 to 8"),
     Case("lm_util_ccd_resync", {"g_meta_levels": 1}, "g_meta_levels must be at least 2"),
     Case("lm_util_ccd_sync_pulse", {"g_delay_len": 2}),
     Case("lm_util_ccd_sync_pulse", {"g_delay_len": 1}, "g_delay_len must be at least 2"),

@@ -1,0 +1,21 @@
+=== max clk_clk_a_i clk_clk_b_i 0
+,From,To,Delay (ns),Slack (ns),Arrival (ns),Required (ns),Setup (ns)
+Path 1,inst_dut/s_data_lmcdc_src[1]:CLK,inst_dut/inst_bus/s_data_lmcdc_s1[1]:D,0.369,6.931,0.369,7.300,0.000
+Path 2,inst_dut/s_data_lmcdc_src[3]:CLK,inst_dut/inst_bus/s_data_lmcdc_s1[3]:D,0.348,6.952,0.348,7.300,0.000
+Path 3,inst_dut/s_data_lmcdc_src[2]:CLK,inst_dut/inst_bus/s_data_lmcdc_s1[2]:D,0.344,6.956,0.344,7.300,0.000
+Path 4,inst_dut/s_data_lmcdc_src[0]:CLK,inst_dut/inst_bus/s_data_lmcdc_s1[0]:D,0.342,6.958,0.342,7.300,0.000
+
+
+=== min clk_clk_a_i clk_clk_b_i 0
+,From,To,Delay (ns),Slack (ns),Arrival (ns),Required (ns),Hold (ns)
+Path 1,inst_dut/s_data_lmcdc_src[0]:CLK,inst_dut/inst_bus/s_data_lmcdc_s1[0]:D,0.146,0.075,0.146,0.071,0.071
+Path 2,inst_dut/s_data_lmcdc_src[2]:CLK,inst_dut/inst_bus/s_data_lmcdc_s1[2]:D,0.149,0.087,0.149,0.062,0.062
+Path 3,inst_dut/s_data_lmcdc_src[3]:CLK,inst_dut/inst_bus/s_data_lmcdc_s1[3]:D,0.150,0.088,0.150,0.062,0.062
+Path 4,inst_dut/s_data_lmcdc_src[1]:CLK,inst_dut/inst_bus/s_data_lmcdc_s1[1]:D,0.161,0.093,0.161,0.068,0.068
+
+
+=== max clk_clk_b_i clk_clk_a_i 1
+Error while executing command list_paths: Unable to find Inter-clockdomain set from clk_clk_b_i to clk_clk_a_i
+=== min clk_clk_b_i clk_clk_a_i 1
+Error while executing command list_paths: Unable to find Inter-clockdomain set from clk_clk_b_i to clk_clk_a_i
+=== end

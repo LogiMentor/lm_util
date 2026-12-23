@@ -57,6 +57,8 @@ def generate_tests(test, **param_lists):
 
 parser = argparse.ArgumentParser(add_help=False)
 parser.add_argument('--level', choices=['fast', 'full'], default='fast')
+parser.add_argument('--seed', type=int, default=20261221,
+                    help='base seed of the randomized CDC testbenches (each configuration names its seed)')
 parser.add_argument('--questa', choices=sorted(EDITION_BANNERS), default=None,
                     help='simulate with this vendor edition of Questa (path from tools/local_tools.toml)')
 
@@ -148,6 +150,17 @@ if args.level == 'full':
     generate_tests(test, g_nof_first_stage_chunk = [2, 3   ], g_din_w=[15], g_d_in=[15, 1024, 65535])
     generate_tests(test, g_nof_first_stage_chunk = [2, 3   ], g_din_w=[28], g_d_in=[15, 1024, 65535, 65536, 115200, 1000000])
     generate_tests(test, g_nof_first_stage_chunk = [   3, 4], g_din_w=[32], g_d_in=[          65535, 65536, 115200, 1000000, 1000_000_023])
+
+# lm_util_cdc_bits and lm_util_cdc_reset: random clock periods, phases and
+# jitter from g_seed; a failing configuration is reproduced by its name
+cdc_seeds = [args.seed + n for n in range(3 if args.level == 'full' else 1)]
+test = lib.test_bench("tb_vu_lm_util_cdc_bits").test("random_levels")
+if args.level == 'full':
+    generate_tests(test, g_width=[1, 5, 32], g_stages=[2, 3, 8], g_src_fast=[True, False], g_seed=cdc_seeds)
+else:
+    generate_tests(test, g_width=[1, 5], g_stages=[2, 3], g_src_fast=[True, False], g_seed=cdc_seeds)
+test = lib.test_bench("tb_vu_lm_util_cdc_reset").test("assert_release")
+generate_tests(test, g_stages=[2, 3, 8] if args.level == 'full' else [2, 3], g_arst_lvl=[0, 1], g_seed=cdc_seeds)
 
 # lm_util_ccd_resync
 test = lib.test_bench("tb_vu_lm_util_ccd_resync")
