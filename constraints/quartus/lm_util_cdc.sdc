@@ -129,6 +129,7 @@ namespace eval ::lmcdc {
     variable targets
     variable memo
     set log {}
+    # empty the clock target cache and the walk memo of an earlier reading
     set targets {}
     set memo {}
     set errors {}
@@ -196,17 +197,19 @@ namespace eval ::lmcdc {
       if {[llength $regs] < 2} { continue }
       set from [clocks_of $regs]
       if {[llength $from] == 0} { lappend errors "$base: no clock reaches the register"; continue }
-      set targets [dict create]
+      # the destinations per clock set; a local name, so that the clock
+      # target cache (namespace variable targets) is never overwritten
+      set fanout_ends [dict create]
       foreach_in_collection node [get_fanouts [get_registers $regs]] {
         set name [get_object_info -name $node]
         if {![dict exists $is_end $name]} { continue }
-        dict set targets [join [clocks_of [list $name]] +] $name 1
+        dict set fanout_ends [join [clocks_of [list $name]] +] $name 1
       }
-      foreach key [lsort [dict keys $targets]] {
+      foreach key [lsort [dict keys $fanout_ends]] {
         set to [split $key +]
         if {[llength $to] == 0} { continue }
         if {[llength $from] == 1 && $from eq $to} { continue }
-        set ends [dict keys [dict get $targets $key]]
+        set ends [dict keys [dict get $fanout_ends $key]]
         set value [bound [concat $from $to]]
         lappend plan [list set_max_skew -from $regs -to $ends $value]
         lappend log "set_max_skew $value [join $from +]->$key from=[llength $regs] to=[llength $ends] group=$base"

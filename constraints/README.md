@@ -201,7 +201,8 @@ section.
 
 `tools/synth/run_vendor_synth.py` loads these files in the cases
 `cdc_bits`, `cdc_reset`, `cdc_clocks` (generated and multiplexed clocks,
-Vivado and Quartus), `cdc_reset_fanout` and `cdc_reset_related_block_from`
+Vivado and Quartus), `cdc_src_groups` (launch groups in two clock
+domains, Vivado and Quartus), `cdc_reset_fanout` and `cdc_reset_related_block_from`
 (Diamond):
 
 - the procedural files must apply exactly the expected list of constraints,

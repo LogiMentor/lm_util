@@ -127,7 +127,9 @@
     assertion of a reset synchronizer (see `tools/synth/README.md`);
   - cases `cdc_bits`, `cdc_reset`, `cdc_clocks` (generated and
     multiplexed clocks), `cdc_collision` (a wrapper whose instance labels
-    contain reserved tokens), `cdc_reset_fanout` and
+    contain reserved tokens), `cdc_src_groups` (two multi-bit launch
+    groups in different clock domains, one of whose clocks is first
+    resolved while the skew bounds are planned), `cdc_reset_fanout` and
     `cdc_reset_related_block_from` load the LogiMentor CDC constraint files
     (`constraint_files`, `constraint_roles`): the Vivado and Quartus files
     must apply exactly the constraints of the case's `constraint_log`,

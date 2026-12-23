@@ -990,6 +990,48 @@ pairs = [
 ]
 
 [[cases]]
+name = "cdc_src_groups"
+entity = "lm_synth_cdc_src_groups"
+category = "cdc"
+description = "Two multi-bit launch register groups in different clock domains: s_a_lmcdc_src (clk_a_i) into lm_util_cdc_bits on clk_b_i, and s_c_lmcdc_src (clk_c_i), whose crossing leaves the device through output pins. clk_c_i reaches no other register, so its clock is first resolved while the skew bounds are planned, after the group of clk_a_i: the procedural files must resolve it from the clock targets and apply exactly the constraints of the one crossing."
+tags = ["cdc", "constraints", "cdc-bits"]
+tools = ["vivado", "quartus"]
+extra_files = ["tools/synth/fixtures/lm_synth_cdc_src_groups.vhd"]
+ports = [
+  "clk_a_i : in std_logic",
+  "clk_b_i : in std_logic",
+  "clk_c_i : in std_logic",
+  "data_a_i : in std_logic_vector(1 downto 0)",
+  "data_c_i : in std_logic_vector(1 downto 0)",
+  "ab_o : out std_logic_vector(1 downto 0)",
+  "data_c_o : out std_logic_vector(1 downto 0)",
+]
+clocks = { clk_a_i = 10.0, clk_b_i = 7.3, clk_c_i = 6.0 }
+chains = [{ label = "data", signals = ["s_data_lmcdc_s1", "s_data_lmcdc_sn"], registers = 4 }]
+constraint_files = true
+constraint_roles = ["s1"]
+
+[cases.constraint_log]
+vivado = [
+  "set_max_delay -datapath_only 7.300 clk_clk_a_i->clk_clk_b_i from=2 to=2 group=inst_dut/inst_ab/gen_sync.s_data_lmcdc_s1",
+  "set_bus_skew 7.300 clk_clk_a_i->clk_clk_b_i from=2 to=2 group=inst_dut/s_a_lmcdc_src",
+]
+quartus = [
+  "set_max_delay 7.300 clk_clk_a_i->clk_clk_b_i from=2 to=2 group=lm_synth_cdc_src_groups:inst_dut|lm_util_cdc_bits:inst_ab|s_data_lmcdc_s1",
+  "set_min_delay 0.000 clk_clk_a_i->clk_clk_b_i from=2 to=2 group=lm_synth_cdc_src_groups:inst_dut|lm_util_cdc_bits:inst_ab|s_data_lmcdc_s1",
+  "set_net_delay -max 7.300 clk_clk_a_i->clk_clk_b_i from=2 to=2 group=lm_synth_cdc_src_groups:inst_dut|lm_util_cdc_bits:inst_ab|s_data_lmcdc_s1",
+  "set_max_skew 7.300 clk_clk_a_i->clk_clk_b_i from=2 to=2 group=lm_synth_cdc_src_groups:inst_dut|s_a_lmcdc_src",
+]
+
+# set_net_delay pairs of the fitted design, written from the fixture
+[[cases.quartus_net_delays]]
+bound = 7.300
+pairs = [
+  "inst_dut/s_a_lmcdc_src[0] -> inst_dut/inst_ab/s_data_lmcdc_s1[0]",
+  "inst_dut/s_a_lmcdc_src[1] -> inst_dut/inst_ab/s_data_lmcdc_s1[1]",
+]
+
+[[cases]]
 name = "cdc_reset_fanout"
 entity = "lm_synth_cdc_reset_fanout"
 category = "cdc"
