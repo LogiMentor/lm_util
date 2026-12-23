@@ -212,7 +212,8 @@ Vivado and Quartus), `cdc_reset_fanout` and `cdc_reset_related_block_from`
   registers, and the Libero coverage report must list exactly the expected
   pin-driven stages as unconstrained;
 - every exception must be listed (scored by TRACE) and not ignored or
-  overridden; Quartus must meet every net delay bound;
+  overridden; on Quartus every net delay constraint must cover exactly the
+  expected source and destination register pairs and meet its bound;
 - Diamond cases with a reset synchronizer must use no GSR.
 
 See `tools/synth/README.md`.

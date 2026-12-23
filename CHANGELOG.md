@@ -126,8 +126,10 @@
     `cdc_reset_related_block_from` load the LogiMentor CDC constraint files
     (`constraint_files`, `constraint_roles`): the Vivado and Quartus files
     must apply exactly the constraints of the case's `constraint_log`,
-    group by group with the bit counts, and Quartus must meet every
-    `set_net_delay` bound on the fitted design; the Libero and Diamond
+    group by group with the bit counts, and on the fitted Quartus design
+    every `set_net_delay` constraint must carry exactly the declared
+    source and destination register pairs (`quartus_net_delays`) with its
+    bound and no negative slack; the Libero and Diamond
     templates are filled in as a consumer would, checked like the
     constraint examples, and must constrain exactly the declared endpoint
     registers (`constraint_endpoints`) in both analyses of TRACE and

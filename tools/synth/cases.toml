@@ -761,6 +761,16 @@ quartus = [
   "set_max_skew 7.300 clk_clk_a_i->clk_clk_b_i from=4 to=4 group=lm_synth_cdc_bits:inst_dut|s_data_lmcdc_src",
 ]
 
+# set_net_delay pairs of the fitted design, written from the fixture
+[[cases.quartus_net_delays]]
+bound = 7.300
+pairs = [
+  "inst_dut/s_data_lmcdc_src[0] -> inst_dut/inst_bus/s_data_lmcdc_s1[0]",
+  "inst_dut/s_data_lmcdc_src[1] -> inst_dut/inst_bus/s_data_lmcdc_s1[1]",
+  "inst_dut/s_data_lmcdc_src[2] -> inst_dut/inst_bus/s_data_lmcdc_s1[2]",
+  "inst_dut/s_data_lmcdc_src[3] -> inst_dut/inst_bus/s_data_lmcdc_s1[3]",
+]
+
 [[cases]]
 name = "cdc_clocks"
 entity = "lm_synth_cdc_clocks"
@@ -832,6 +842,27 @@ quartus = [
   "set_net_delay -max 7.300 clk_m_a+clk_m_b->clk_c from=2 to=2 group=lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_mc|s_data_lmcdc_s1",
   "set_max_skew 7.300 clk_clk_a_i->clk_m_a+clk_m_b from=4 to=4 group=lm_synth_cdc_clocks:inst_dut|s_a_lmcdc_src",
   "set_max_skew 7.300 clk_m_a+clk_m_b->clk_c from=2 to=2 group=lm_synth_cdc_clocks:inst_dut|s_m_lmcdc_src",
+]
+
+# set_net_delay pairs of the fitted design, written from the fixture
+[[cases.quartus_net_delays]]
+bound = 7.300
+pairs = [
+  "inst_dut/s_c_lmcdc_src -> inst_dut/inst_cb/s_data_lmcdc_s1[0]",
+]
+[[cases.quartus_net_delays]]
+bound = 7.300
+pairs = [
+  "inst_dut/s_a_lmcdc_src[0] -> inst_dut/inst_am/s_data_lmcdc_s1[0]",
+  "inst_dut/s_a_lmcdc_src[1] -> inst_dut/inst_am/s_data_lmcdc_s1[1]",
+  "inst_dut/s_a_lmcdc_src[2] -> inst_dut/inst_am/s_data_lmcdc_s1[2]",
+  "inst_dut/s_a_lmcdc_src[3] -> inst_dut/inst_am/s_data_lmcdc_s1[3]",
+]
+[[cases.quartus_net_delays]]
+bound = 7.300
+pairs = [
+  "inst_dut/s_m_lmcdc_src[0] -> inst_dut/inst_mc/s_data_lmcdc_s1[0]",
+  "inst_dut/s_m_lmcdc_src[1] -> inst_dut/inst_mc/s_data_lmcdc_s1[1]",
 ]
 
 [[cases]]
@@ -949,6 +980,13 @@ quartus = [
   "set_min_delay 0.000 clk_clk_a_i->clk_clk_b_i from=1 to=1 group=lm_synth_cdc_collision:inst_dut|lm_util_cdc_bits:inst_bits|s_data_lmcdc_s1",
   "set_net_delay -max 7.300 clk_clk_a_i->clk_clk_b_i from=1 to=1 group=lm_synth_cdc_collision:inst_dut|lm_util_cdc_bits:inst_bits|s_data_lmcdc_s1",
   "set_false_path to=2",
+]
+
+# set_net_delay pairs of the fitted design, written from the fixture
+[[cases.quartus_net_delays]]
+bound = 7.300
+pairs = [
+  "inst_dut/s_a_lmcdc_src[0] -> inst_dut/inst_bits/s_data_lmcdc_s1[0]",
 ]
 
 [[cases]]

@@ -524,9 +524,16 @@ constraints:
   Fitter, the expected tool errors (`neg_cdc_clocks_unresolved_quartus`).
   The exceptions of the log count towards `constraints:listed`; Quartus
   reads the file as an `SDC_FILE` after the project SDC. With
-  `set_net_delay` in the log, `constraints:net_delay_met` reads
-  `report_net_delay` on the fitted design: exactly the logged bounds, one
-  row per logged endpoint, and no negative slack.
+  `set_net_delay` in the log, the case declares `quartus_net_delays`: one
+  group per `set_net_delay` entry, with its `bound` and its exact
+  `"source -> destination"` register pairs, written from the design (level
+  names without entities, `/` separators). The groups must agree with the
+  log in bound and net count. `constraints:net_delay_met` reads
+  `report_net_delay` on the fitted design: each constraint with its bound
+  and the source and destination of every net must match one declared
+  group exactly, each pair as many times as declared, with no negative
+  slack. A pair of the same clock, or one bus bit listed twice in place of
+  another, fails even though the bounds and counts are unchanged.
 - Libero and Diamond: the template is filled in as a consumer would. The
   runner keeps the sections of the listed roles, and `<max_delay_ns>` is
   the shortest case clock period. The resulting commands are labelled

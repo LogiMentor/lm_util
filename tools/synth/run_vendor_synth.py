@@ -32,6 +32,7 @@ Every result records the host and the tool versions read from its logs.
 from __future__ import annotations
 
 import argparse
+import collections
 import contextlib
 import dataclasses
 import datetime as dt
@@ -281,6 +282,50 @@ def compile_pattern(name: str, where: str, pattern: Any) -> None:
         raise ValueError(f"Case {name}: {where}: invalid regex: {exc}") from exc
 
 
+NET_DELAY_PAIR = re.compile(r"^(\S+) -> (\S+)$")
+
+
+def validate_net_delays(name: str, options: dict[str, Any], tools: list[str], logs: Any) -> None:
+    """quartus_net_delays: one group per set_net_delay entry of the Quartus log, with its bound and its exact pairs.
+
+    The pairs are written from the design, independently of the log: the
+    log gives only the bound and the number of nets of each group, which
+    must agree with the declared groups.
+    """
+    groups = options.get("quartus_net_delays")
+    log = logs.get("quartus", []) if isinstance(logs, dict) and "quartus" in tools else []
+    logged = [command for command in log if command.startswith("set_net_delay")]
+    if groups is None:
+        if logged:
+            raise ValueError(
+                f"Case {name}: the Quartus log has set_net_delay entries: the case needs quartus_net_delays, "
+                "the exact source -> destination register pairs of each group"
+            )
+        return
+    if "quartus" not in tools or not isinstance(groups, list) or not groups:
+        raise ValueError(f"Case {name}: quartus_net_delays is a non-empty list of groups for a case that runs on Quartus")
+    declared = []
+    for group in groups:
+        pairs = group.get("pairs") if isinstance(group, dict) else None
+        bound = group.get("bound") if isinstance(group, dict) else None
+        if (
+            set(group) != {"bound", "pairs"}
+            or not isinstance(bound, float)
+            or not isinstance(pairs, list)
+            or not pairs
+            or not all(isinstance(pair, str) and NET_DELAY_PAIR.match(pair) for pair in pairs)
+        ):
+            raise ValueError(f"Case {name}: each quartus_net_delays group has a float bound and a non-empty list of 'source -> destination' pairs")
+        if len(set(pairs)) != len(pairs):
+            raise ValueError(f"Case {name}: quartus_net_delays repeats a pair in one group")
+        declared.append((f"{bound:.3f}", len(pairs)))
+    if sorted(declared) != sorted(net_delay_groups(logged)):
+        raise ValueError(
+            f"Case {name}: quartus_net_delays (bound, pairs) {sorted(declared)} does not match the set_net_delay "
+            f"entries of the Quartus log {sorted(net_delay_groups(logged))}"
+        )
+
+
 def validate_expectations(name: str, options: dict[str, Any]) -> None:
     """Shape of the expected outcomes of a case.
 
@@ -369,9 +414,11 @@ def validate_expectations(name: str, options: dict[str, Any]) -> None:
         pins = options.get("unconstrained_pins", [])
         if not isinstance(pins, list) or not all(isinstance(item, str) and "_lmcdc_" in item for item in pins):
             raise ValueError(f"Case {name}: unconstrained_pins is a list of _lmcdc_ pins")
-    elif any(key in options for key in ("constraint_roles", "constraint_log", "constraint_endpoints", "unconstrained_pins")):
+        validate_net_delays(name, options, tools, logs)
+    elif any(key in options for key in ("constraint_roles", "constraint_log", "constraint_endpoints", "unconstrained_pins", "quartus_net_delays")):
         raise ValueError(
-            f"Case {name}: constraint_roles, constraint_log, constraint_endpoints and unconstrained_pins go with constraint_files = true"
+            f"Case {name}: constraint_roles, constraint_log, constraint_endpoints, unconstrained_pins and "
+            "quartus_net_delays go with constraint_files = true"
         )
     clock_lines = options.get("clock_lines", {})
     if not isinstance(clock_lines, dict) or any(
@@ -3197,29 +3244,33 @@ NET_DELAY_REPORT = Path("reports") / "constraint_net_delay.rpt"
 NET_DELAY_COLUMNS = ["Name", "Slack", "Required", "Actual", "From", "To", "Type"]
 
 
-def net_delay_expected(commands: list[str]) -> tuple[list[str], int]:
-    """(bounds, nets) of the set_net_delay entries: one bound per entry, one net per endpoint (to=)."""
-    bounds: list[str] = []
-    nets = 0
+def net_delay_groups(commands: list[str]) -> list[tuple[str, int]]:
+    """(bound, nets) of each set_net_delay entry of a constraint log: one net per endpoint (to=)."""
+    groups: list[tuple[str, int]] = []
     for command in commands:
         match = re.match(r"set_net_delay -max (\d+\.\d+) .* to=(\d+)(?: |$)", command)
         if command.startswith("set_net_delay") and not match:
             raise ValueError(f"set_net_delay entry without a bound and an endpoint count: {command}")
         if match:
-            bounds.append(f"{float(match.group(1)):.3f}")
-            nets += int(match.group(2))
-    return sorted(bounds), nets
+            groups.append((f"{float(match.group(1)):.3f}", int(match.group(2))))
+    return groups
 
 
-def net_delay_check(path: Path, commands: list[str]) -> tuple[bool, str]:
-    """The net delay bounds on the fitted design: exactly the logged constraints and nets, none violated.
+def quartus_register_path(name: str) -> str:
+    """A Quartus register name with '/' separators and without the entity of each level ('ent:inst|...')."""
+    return "/".join(level.rpartition(":")[2] for level in name.split("|"))
+
+
+def net_delay_check(path: Path, groups: list[dict[str, Any]]) -> tuple[bool, str]:
+    """The net delay constraints on the fitted design: exactly the declared groups and pairs, none violated.
 
     report_net_delay lists each set_net_delay constraint (Name set_net_delay,
-    its Required bound) followed by one '--' row per net. The check
-    requires the logged bounds, one net per logged endpoint and a slack of
-    at least 0 on every row.
+    its Required bound) followed by one '--' row per net, with the source and
+    the destination register. Each constraint with its bound and its list of
+    pairs must match one declared group (quartus_net_delays) exactly: the
+    same pairs, each as many times as declared. Every net row carries the
+    bound of its constraint and a slack of at least 0.
     """
-    bounds, nets = net_delay_expected(commands)
     text, error = read_report(path, "net delay report")
     if error:
         return False, error
@@ -3229,20 +3280,37 @@ def net_delay_check(path: Path, commands: list[str]) -> tuple[bool, str]:
     if error:
         return False, error
     cells = [[cell.strip() for cell in row] for row in rows]
-    constraints = [row for row in cells if row[0] == "set_net_delay"]
-    net_rows = [row for row in cells if row[0] == "--"]
-    if len(constraints) + len(net_rows) != len(cells) or any(row[6] != "max" for row in cells):
+    if any(row[0] not in ("set_net_delay", "--") or row[6] != "max" for row in cells) or (cells and cells[0][0] != "set_net_delay"):
         return False, f"LM_ERROR: net delay report has rows other than max set_net_delay constraints and their nets: {path.name}"
+    found: list[tuple[str, list[str]]] = []
+    negative = 0
     try:
-        found = sorted(f"{float(row[2]):.3f}" for row in constraints)
-        negative = [row for row in cells if float(row[1]) < 0]
+        for row in cells:
+            bound = f"{float(row[2]):.3f}"
+            negative += float(row[1]) < 0
+            if row[0] == "set_net_delay":
+                found.append((bound, []))
+            elif bound != found[-1][0]:
+                return False, f"LM_ERROR: net delay report has a net whose bound differs from its constraint: {path.name}"
+            else:
+                found[-1][1].append(f"{quartus_register_path(row[4])} -> {quartus_register_path(row[5])}")
     except ValueError:
         return False, f"LM_ERROR: net delay report has a slack or bound that is not a number: {path.name}"
+    want = sorted((f"{float(group['bound']):.3f}", sorted(group["pairs"])) for group in groups)
+    got = sorted((bound, sorted(pairs)) for bound, pairs in found)
+    expected_pairs = collections.Counter(f"{bound} {pair}" for bound, pairs in want for pair in pairs)
+    found_pairs = collections.Counter(f"{bound} {pair}" for bound, pairs in got for pair in pairs)
+    missing = sorted((expected_pairs - found_pairs).elements())
+    unexpected = sorted((found_pairs - expected_pairs).elements())
     detail = (
-        f"bounds={','.join(found)} expected_bounds={','.join(bounds)} nets={len(net_rows)} expected_nets={nets} "
-        f"negative_slack={len(negative)}"
+        f"groups={len(got)} expected_groups={len(want)} nets={sum(found_pairs.values())} expected_nets={sum(expected_pairs.values())} "
+        f"negative_slack={negative}"
     )
-    return found == bounds and len(net_rows) == nets and not negative, detail
+    if missing or unexpected:
+        detail += f" missing={';'.join(missing)[:400]} unexpected={';'.join(unexpected)[:400]}"
+    elif got != want:
+        detail += " grouping differs from the declared groups"
+    return got == want and not negative, detail
 
 
 def quartus_exception_row(row: list[str]) -> str:
@@ -3516,9 +3584,8 @@ def quartus_checks(target: Target, case: SynthCase, case_dir: Path) -> list[str]
                 not skew_error and bool(skew_rows),
                 skew_error or f"report={state} rows={len(skew_rows)}",
             )
-        net_commands = [command for command in effective_commands(case, "quartus") if command.startswith("set_net_delay")]
-        if net_commands:
-            check(NET_DELAY_CHECK, *net_delay_check(case_dir / NET_DELAY_REPORT, net_commands))
+        if case.options.get("quartus_net_delays"):
+            check(NET_DELAY_CHECK, *net_delay_check(case_dir / NET_DELAY_REPORT, case.options["quartus_net_delays"]))
         ign_error = ignored_report_error(ign_path)
         ignored_rows = [] if ign_error else ignored_sdc_rows(ign_path.read_text(encoding="utf-8", errors="ignore"))
         check(

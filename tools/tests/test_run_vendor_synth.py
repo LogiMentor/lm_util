@@ -1746,8 +1746,14 @@ class EndpointCoverageTest(unittest.TestCase):
 
 
 class QuartusNetDelayTest(unittest.TestCase):
-    """set_net_delay bounds on the fitted design (real report of cdc_clocks)."""
+    """set_net_delay constraints on the fitted design (real report of cdc_clocks)."""
 
+    REPORT = DATA / "quartus" / "cdc_clocks_net_delay.rpt"
+    GROUPS = [
+        {"bound": 7.3, "pairs": ["inst_dut/s_c_lmcdc_src -> inst_dut/inst_cb/s_data_lmcdc_s1[0]"]},
+        {"bound": 7.3, "pairs": [f"inst_dut/s_a_lmcdc_src[{i}] -> inst_dut/inst_am/s_data_lmcdc_s1[{i}]" for i in range(4)]},
+        {"bound": 7.3, "pairs": [f"inst_dut/s_m_lmcdc_src[{i}] -> inst_dut/inst_mc/s_data_lmcdc_s1[{i}]" for i in range(2)]},
+    ]
     LOG = [
         "set_net_delay -max 7.300 clk_c->clk_clk_b_i from=1 to=1 group=g1",
         "set_net_delay -max 7.300 clk_clk_a_i->clk_m_a+clk_m_b from=4 to=4 group=g2",
@@ -1755,26 +1761,85 @@ class QuartusNetDelayTest(unittest.TestCase):
         "set_max_skew 7.300 clk_clk_a_i->clk_m_a+clk_m_b from=4 to=4 group=g4",
     ]
 
-    def test_real_report_meets_every_bound(self) -> None:
-        ok, detail = rv.net_delay_check(DATA / "quartus" / "cdc_clocks_net_delay.rpt", self.LOG)
-        self.assertTrue(ok, detail)
-        self.assertEqual(detail, "bounds=7.300,7.300,7.300 expected_bounds=7.300,7.300,7.300 nets=7 expected_nets=7 negative_slack=0")
-
-    def test_violations_and_mismatches_fail(self) -> None:
-        text = (DATA / "quartus" / "cdc_clocks_net_delay.rpt").read_text(encoding="utf-8")
+    def check_text(self, text: str, groups: list | None = None) -> tuple[bool, str]:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "net.rpt"
-            path.write_text(text.replace("; 5.260 ; 7.300    ; 2.040  ;  --", "; -0.26 ; 7.300    ; 7.560  ;  --").replace(
-                ";  --           ; 5.260 ; 7.300    ; 2.040  ;", ";  --           ; -0.26 ; 7.300    ; 7.560  ;"), encoding="utf-8")
-            ok, detail = rv.net_delay_check(path, self.LOG)
-            self.assertFalse(ok)
-            self.assertIn("negative_slack=1", detail)
-            # one net more than the log declares
-            self.assertFalse(rv.net_delay_check(DATA / "quartus" / "cdc_clocks_net_delay.rpt", self.LOG[1:])[0])
-            path.write_text(text[: len(text) // 2], encoding="utf-8")
-            self.assertTrue(rv.net_delay_check(path, self.LOG)[1].startswith("LM_ERROR"))
+            path.write_text(text, encoding="utf-8")
+            return rv.net_delay_check(path, self.GROUPS if groups is None else groups)
+
+    @staticmethod
+    def substitute(text: str, old: str, new: str) -> str:
+        """Replace a register name inside a report cell, keeping the column width."""
+        index = text.index(old)
+        end = text.index(";", index)
+        cell = text[index:end]
+        assert len(new) <= len(cell)
+        return text[:index] + new.ljust(len(cell)) + text[end:]
+
+    def test_real_report_matches_the_declared_pairs(self) -> None:
+        ok, detail = rv.net_delay_check(self.REPORT, self.GROUPS)
+        self.assertTrue(ok, detail)
+        self.assertEqual(detail, "groups=3 expected_groups=3 nets=7 expected_nets=7 negative_slack=0")
+
+    def test_same_clock_substitution_fails(self) -> None:
+        # the same-clock pair inst_bb in place of the crossing inst_cb: same bound, same counts
+        text = self.REPORT.read_text(encoding="utf-8")
+        row = next(line for line in text.splitlines() if line.startswith(";  --") and "inst_cb|s_data_lmcdc_s1[0]" in line)
+        changed = self.substitute(row, "lm_synth_cdc_clocks:inst_dut|s_c_lmcdc_src", "lm_synth_cdc_clocks:inst_dut|s_b_lmcdc_src")
+        changed = self.substitute(
+            changed, "lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_cb|s_data_lmcdc_s1[0]", "lm_synth_cdc_clocks:inst_dut|lm_util_cdc_bits:inst_bb|s_data_lmcdc_s1[0]"
+        )
+        ok, detail = self.check_text(text.replace(row, changed))
+        self.assertFalse(ok)
+        self.assertIn("missing=7.300 inst_dut/s_c_lmcdc_src -> inst_dut/inst_cb/s_data_lmcdc_s1[0]", detail)
+        self.assertIn("unexpected=7.300 inst_dut/s_b_lmcdc_src -> inst_dut/inst_bb/s_data_lmcdc_s1[0]", detail)
+        # the bounds and net counts alone, as the earlier check compared them, are unchanged
+        self.assertIn("groups=3 expected_groups=3 nets=7 expected_nets=7", detail)
+        self.assertEqual(rv.net_delay_groups(self.LOG), [("7.300", 1), ("7.300", 4), ("7.300", 2)])
+
+    def test_duplicated_bus_connection_fails(self) -> None:
+        # the net of bit 2 listed twice, in place of the net of bit 1
+        lines = self.REPORT.read_text(encoding="utf-8").split("\n")
+        bit2 = next(i for i, line in enumerate(lines) if line.startswith(";  --") and "inst_am|s_data_lmcdc_s1[2]" in line)
+        bit1 = next(i for i, line in enumerate(lines) if line.startswith(";  --") and "inst_am|s_data_lmcdc_s1[1]" in line)
+        lines[bit1] = lines[bit2]
+        ok, detail = self.check_text("\n".join(lines))
+        self.assertFalse(ok)
+        self.assertIn("missing=7.300 inst_dut/s_a_lmcdc_src[1] -> inst_dut/inst_am/s_data_lmcdc_s1[1]", detail)
+        self.assertIn("unexpected=7.300 inst_dut/s_a_lmcdc_src[2] -> inst_dut/inst_am/s_data_lmcdc_s1[2]", detail)
+
+    def test_grouping_and_bounds_must_match(self) -> None:
+        # the same pairs declared in other groups
+        merged = [{"bound": 7.3, "pairs": [pair for group in self.GROUPS for pair in group["pairs"]]}]
+        ok, detail = rv.net_delay_check(self.REPORT, merged)
+        self.assertFalse(ok)
+        self.assertIn("grouping differs", detail)
+        other = [dict(group, bound=6.0) if index == 0 else group for index, group in enumerate(self.GROUPS)]
+        self.assertFalse(rv.net_delay_check(self.REPORT, other)[0])
+
+    def test_violations_and_damage_fail(self) -> None:
+        text = self.REPORT.read_text(encoding="utf-8")
+        ok, detail = self.check_text(text.replace(";  --           ; 5.260 ; 7.300    ; 2.040  ;", ";  --           ; -0.26 ; 7.300    ; 7.560  ;"))
+        self.assertFalse(ok)
+        self.assertIn("negative_slack=1", detail)
+        # a net row with another bound than its constraint
+        ok, detail = self.check_text(text.replace(";  --           ; 5.260 ; 7.300    ;", ";  --           ; 5.260 ; 7.200    ;"))
+        self.assertTrue(detail.startswith("LM_ERROR"), detail)
+        self.assertTrue(self.check_text(text[: len(text) // 2])[1].startswith("LM_ERROR"))
         with self.assertRaisesRegex(ValueError, "without a bound"):
-            rv.net_delay_expected(["set_net_delay -max x"])
+            rv.net_delay_groups(["set_net_delay -max x"])
+
+    def test_declarations_are_validated_against_the_log(self) -> None:
+        base = {"constraint_files": True, "constraint_roles": ["s1"], "tools": ["quartus"], "constraint_log": {"quartus": self.LOG}}
+        rv.validate_expectations("x", {**base, "quartus_net_delays": self.GROUPS})
+        for options, message in (
+            (base, "needs quartus_net_delays"),
+            ({**base, "quartus_net_delays": self.GROUPS[:2]}, "does not match"),
+            ({**base, "quartus_net_delays": [{"bound": 7.3, "pairs": ["a -> b", "a -> b"]}, *self.GROUPS[1:]]}, "repeats a pair"),
+            ({**base, "quartus_net_delays": [{"bound": 7.3, "pairs": ["a b"]}]}, "source -> destination"),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                rv.validate_expectations("x", options)
 
 
 class DiamondGsrTest(unittest.TestCase):
