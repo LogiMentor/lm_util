@@ -139,15 +139,19 @@ no-port design.
 
 Only the five reference targets below have been run, on the LogiMentor
 reference workstation (Linux 6.8), in one complete campaign on 2026-12-23
-at commit `12cb2b4` from a clean tree (`summary.json`: `source_clean` and
-`citable` true on every target). Every case of `cases.toml` passed on each
-target on the first run: no individual case needed a rerun or a retry.
-The commit that records this section changes only this file.
+at commit `d7855fc` from a clean tree. `summary.json` of every target
+records that commit with `source_clean` and `citable` true, and as many
+passed cases as tracked cases. Every case passed on the first run: no
+individual case needed a rerun or a retry. The commit that records this
+section changes only this file.
 
-Known tool behaviour, not part of the cited campaign: earlier campaigns of
-2026-12-20 had two `diamondc` crashes (signal 11) after Map,
-in `ncd2vdb`, on different cases; the runner fails every case whose tool
-is terminated by a signal, and both cases passed when run again.
+Known tool behaviour, not part of the cited campaign: `diamondc`
+sometimes crashes (signal 11) in `ncd2vdb` after Map. It happened twice
+on 2026-12-20, on different cases, and in a first campaign at commit
+`d7855fc` on 2026-12-23 on `diamond-ecp5-lse` / `ccd_resync_4ff`. The
+runner fails every case whose tool is terminated by a signal, and that
+campaign was not citable on `diamond-ecp5-lse`; the complete campaign
+was run again on all five targets.
 
 | Target | Tool versions (from the logs) | Device | Cases |
 | --- | --- | --- | ---: |
