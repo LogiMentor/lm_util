@@ -529,7 +529,13 @@ constraints:
   the register group (`group=`), the clock sets (`clk_m_a+clk_m_b` for a
   multiplexed clock) and the bit counts (`from=`, `to=`), so the log is
   the exact set of constrained endpoints: a missing, duplicated or
-  changed constraint, a wrong value or a wrong count fails. Input ports
+  changed constraint, a wrong value or a wrong count fails. The log is
+  compared as a multiset: the order of the entries is irrelevant, and each
+  entry counts as many times as it occurs. The order of application
+  carries no meaning, because the CDC constraints do not overlap: each
+  path from a launch register group to a first-stage or capture group
+  gets exactly one set of commands, and the reset false paths end at pins
+  that no other command constrains. Input ports
   (`input_port`) and same-clock pairs (`same_clock`) are logged without a
   constraint. A case whose file must stop with an `lmcdc:` error declares
   an empty log and the expected failure of `applied`
